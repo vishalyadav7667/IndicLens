@@ -1,0 +1,404 @@
+"use client";
+
+import React, { useCallback, useEffect, useState } from "react";
+import { AlertCircle, Loader2, ScanText, Terminal } from "lucide-react";
+import { Header } from "@/components/Header";
+import { UploadPanel } from "@/components/UploadPanel";
+import { ImagePreview } from "@/components/ImagePreview";
+import { LanguageSelector } from "@/components/LanguageSelector";
+import { OCRResult } from "@/components/OCRResult";
+import { TranslationPanel } from "@/components/TranslationPanel";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import {
+  ApiClientError,
+  extractTextFromImage,
+  fetchBhashiniStatus,
+  fetchLanguages,
+  translateText,
+} from "@/lib/api";
+import type {
+  BhashiniStatusResponse,
+  LanguageCapability,
+  LocalOCRRuntimeStatus,
+  OCRResponse,
+  TranslationResponse,
+} from "@/types";
+
+export default function IndicLensWorkspacePage() {
+  const [languages, setLanguages] = useState<LanguageCapability[]>([]);
+  const [localOcrStatus, setLocalOcrStatus] = useState<LocalOCRRuntimeStatus | null>(null);
+  const [bhashiniStatus, setBhashiniStatus] = useState<BhashiniStatusResponse | null>(null);
+  const [statusLoading, setStatusLoading] = useState(true);
+  const [backendError, setBackendError] = useState<string | null>(null);
+
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+
+  const [sourceLanguage, setSourceLanguage] = useState("en");
+  const [targetLanguage, setTargetLanguage] = useState("hi");
+
+  const [isExtracting, setIsExtracting] = useState(false);
+  const [ocrError, setOcrError] = useState<string | null>(null);
+  const [ocrErrorDetail, setOcrErrorDetail] = useState<string | null>(null);
+  const [ocrMeta, setOcrMeta] = useState<OCRResponse | null>(null);
+  const [extractedText, setExtractedText] = useState("");
+
+  const [isTranslating, setIsTranslating] = useState(false);
+  const [translationError, setTranslationError] = useState<string | null>(null);
+  const [translationErrorDetail, setTranslationErrorDetail] = useState<string | null>(null);
+  const [translationResult, setTranslationResult] = useState<TranslationResponse | null>(null);
+
+  const applyRuntimeMetadata = useCallback(
+    (
+      langRes: Awaited<ReturnType<typeof fetchLanguages>>,
+      statusRes: BhashiniStatusResponse
+    ) => {
+      setLanguages(langRes.languages);
+      setLocalOcrStatus(langRes.local_ocr);
+      setBhashiniStatus(statusRes);
+
+      const english = langRes.languages.find((l) => l.code === "en");
+      const firstInstalled = langRes.languages.find((l) => l.local_ocr_installed);
+      if (english?.local_ocr_installed) {
+        setSourceLanguage("en");
+      } else if (firstInstalled) {
+        setSourceLanguage(firstInstalled.code);
+      } else {
+        setSourceLanguage("en");
+      }
+    },
+    []
+  );
+
+  const handleRetryConnection = useCallback(async () => {
+    setStatusLoading(true);
+    setBackendError(null);
+    try {
+      const [langRes, statusRes] = await Promise.all([
+        fetchLanguages(),
+        fetchBhashiniStatus(),
+      ]);
+      applyRuntimeMetadata(langRes, statusRes);
+    } catch (err) {
+      const message =
+        err instanceof ApiClientError
+          ? err.message
+          : "Unable to connect to the IndicLens backend.";
+      setBackendError(message);
+    } finally {
+      setStatusLoading(false);
+    }
+  }, [applyRuntimeMetadata]);
+
+  useEffect(() => {
+    let cancelled = false;
+    Promise.all([fetchLanguages(), fetchBhashiniStatus()])
+      .then(([langRes, statusRes]) => {
+        if (cancelled) return;
+        applyRuntimeMetadata(langRes, statusRes);
+        setBackendError(null);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        const message =
+          err instanceof ApiClientError
+            ? err.message
+            : "Unable to connect to the IndicLens backend.";
+        setBackendError(message);
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setStatusLoading(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [applyRuntimeMetadata]);
+
+  useEffect(() => {
+    return () => {
+      if (previewUrl) {
+        URL.revokeObjectURL(previewUrl);
+      }
+    };
+  }, [previewUrl]);
+
+  const handleFileSelected = (file: File) => {
+    if (previewUrl) {
+      URL.revokeObjectURL(previewUrl);
+    }
+    const nextUrl = URL.createObjectURL(file);
+    setSelectedFile(file);
+    setPreviewUrl(nextUrl);
+    setOcrError(null);
+    setOcrErrorDetail(null);
+  };
+
+  const handleRemoveFile = () => {
+    if (previewUrl) {
+      URL.revokeObjectURL(previewUrl);
+    }
+    setSelectedFile(null);
+    setPreviewUrl(null);
+    setOcrError(null);
+    setOcrErrorDetail(null);
+  };
+
+  const handleExtractText = async () => {
+    if (!selectedFile) return;
+    setIsExtracting(true);
+    setOcrError(null);
+    setOcrErrorDetail(null);
+
+    try {
+      const result = await extractTextFromImage(selectedFile, sourceLanguage);
+      setOcrMeta(result);
+      setExtractedText(result.extracted_text);
+      // Clear stale translation when fresh OCR completes
+      setTranslationResult(null);
+      setTranslationError(null);
+      setTranslationErrorDetail(null);
+    } catch (err) {
+      if (err instanceof ApiClientError) {
+        setOcrError(err.message);
+        setOcrErrorDetail(err.detail ?? null);
+      } else {
+        setOcrError("OCR extraction failed unexpectedly.");
+      }
+    } finally {
+      setIsExtracting(false);
+    }
+  };
+
+  const handleTranslate = async () => {
+    if (!extractedText.trim()) return;
+    setIsTranslating(true);
+    setTranslationError(null);
+    setTranslationErrorDetail(null);
+
+    try {
+      const result = await translateText({
+        text: extractedText,
+        source_language: sourceLanguage,
+        target_language: targetLanguage,
+      });
+      setTranslationResult(result);
+    } catch (err) {
+      if (err instanceof ApiClientError) {
+        setTranslationError(err.message);
+        setTranslationErrorDetail(err.detail ?? null);
+      } else {
+        setTranslationError("Translation request failed unexpectedly.");
+      }
+    } finally {
+      setIsTranslating(false);
+    }
+  };
+
+  const handleClearTranslation = () => {
+    setTranslationResult(null);
+    setTranslationError(null);
+    setTranslationErrorDetail(null);
+  };
+
+  const selectedSourceMeta = languages.find((l) => l.code === sourceLanguage);
+  const selectedSourcePackMissing =
+    localOcrStatus?.tesseract_installed &&
+    selectedSourceMeta &&
+    !selectedSourceMeta.local_ocr_installed;
+
+  return (
+    <div className="flex min-h-screen flex-col bg-slate-50">
+      <Header
+        bhashiniStatus={bhashiniStatus}
+        localOcrStatus={localOcrStatus}
+        statusLoading={statusLoading}
+        backendError={backendError}
+      />
+
+      <main className="mx-auto w-full max-w-7xl flex-1 space-y-6 px-4 py-6 sm:px-6">
+        {backendError && (
+          <div
+            role="alert"
+            className="flex flex-col justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-800 sm:flex-row sm:items-center"
+          >
+            <div className="flex items-start gap-2.5">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+              <div>
+                <p className="font-semibold">Backend Connection Error</p>
+                <p className="mt-0.5 text-red-700">{backendError}</p>
+              </div>
+            </div>
+            <Button type="button" variant="outline" size="sm" onClick={handleRetryConnection}>
+              Retry Connection
+            </Button>
+          </div>
+        )}
+
+        {localOcrStatus && !localOcrStatus.tesseract_installed && (
+          <div
+            role="status"
+            className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900"
+          >
+            <div className="flex items-start gap-2.5">
+              <Terminal className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+              <div className="space-y-1">
+                <p className="font-semibold">
+                  Tesseract OCR is not installed on this machine
+                </p>
+                <p className="text-amber-800">
+                  {localOcrStatus.windows_install_instructions}
+                </p>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Upload & OCR Configuration Section */}
+        <Card>
+          <CardHeader>
+            <CardTitle>Document Upload &amp; OCR Configuration</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-5">
+            <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+              <div className="lg:col-span-7">
+                {selectedFile && previewUrl ? (
+                  <ImagePreview
+                    file={selectedFile}
+                    previewUrl={previewUrl}
+                    onRemove={handleRemoveFile}
+                    disabled={isExtracting}
+                  />
+                ) : (
+                  <UploadPanel onFileSelected={handleFileSelected} disabled={isExtracting} />
+                )}
+              </div>
+
+              <div className="flex flex-col justify-between space-y-4 rounded-md border border-slate-200 bg-slate-50/70 p-4 lg:col-span-5">
+                <div className="space-y-4">
+                  <LanguageSelector
+                    id="source-language"
+                    label="Source Document Language (OCR)"
+                    value={sourceLanguage}
+                    onChange={setSourceLanguage}
+                    languages={languages}
+                    mode="ocr"
+                    disabled={isExtracting || languages.length === 0}
+                    helperText={
+                      localOcrStatus?.tesseract_installed
+                        ? `Installed Tesseract packs: ${
+                            localOcrStatus.installed_tesseract_langs.join(", ") || "none"
+                          }`
+                        : "Local Tesseract runtime not detected."
+                    }
+                  />
+
+                  {selectedSourcePackMissing && localOcrStatus && (
+                    <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                      <p className="font-medium">
+                        Language pack &ldquo;{selectedSourceMeta?.tesseract_code}&rdquo; is not installed locally.
+                      </p>
+                      <p className="mt-1 text-[11px]">
+                        {localOcrStatus.indic_tessdata_instructions}
+                      </p>
+                    </div>
+                  )}
+
+                  {ocrError && (
+                    <div
+                      role="alert"
+                      className="flex items-start gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-2.5 text-xs text-red-700"
+                    >
+                      <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                      <div className="space-y-1">
+                        <p className="font-medium">{ocrError}</p>
+                        {ocrErrorDetail && (
+                          <p className="text-[11px] text-red-600">{ocrErrorDetail}</p>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                <div className="pt-2">
+                  <Button
+                    type="button"
+                    size="lg"
+                    className="w-full"
+                    disabled={!selectedFile || isExtracting || Boolean(backendError)}
+                    onClick={handleExtractText}
+                  >
+                    {isExtracting ? (
+                      <>
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                        Extracting Text...
+                      </>
+                    ) : (
+                      <>
+                        <ScanText className="h-4 w-4" />
+                        Extract Text
+                      </>
+                    )}
+                  </Button>
+                </div>
+              </div>
+            </div>
+          </CardContent>
+        </Card>
+
+        {/* Side-by-Side Original Text & Translated Text Workspace */}
+        <section className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+          <OCRResult
+            text={extractedText}
+            onChangeText={setExtractedText}
+            ocrMeta={ocrMeta}
+            isExtracting={isExtracting}
+          />
+
+          <TranslationPanel
+            languages={languages}
+            sourceLanguage={sourceLanguage}
+            targetLanguage={targetLanguage}
+            onTargetLanguageChange={setTargetLanguage}
+            sourceText={extractedText}
+            translationResult={translationResult}
+            isTranslating={isTranslating}
+            translationError={translationError}
+            translationErrorDetail={translationErrorDetail}
+            bhashiniStatus={bhashiniStatus}
+            onTranslate={handleTranslate}
+            onClear={handleClearTranslation}
+          />
+        </section>
+      </main>
+
+      <footer className="border-t border-slate-200 bg-white">
+        <div className="mx-auto flex max-w-7xl flex-col gap-2 px-4 py-4 text-xs text-slate-500 sm:flex-row sm:items-center sm:justify-between sm:px-6">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <span className="font-semibold text-slate-700">IndicLens</span>
+            <span>Next.js &middot; FastAPI &middot; Tesseract OCR &middot; BHASHINI</span>
+          </div>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <span>
+              Integration:{" "}
+              {bhashiniStatus?.live_ready
+                ? "BHASHINI Dhruva Live"
+                : "BHASHINI Mock / Demo Adapter (awaiting developer credentials)"}
+            </span>
+            <a
+              href="https://bhashini-developer-portal.bhashini.co.in/docs/get-started"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-blue-600 hover:underline"
+            >
+              BHASHINI Docs
+            </a>
+          </div>
+        </div>
+      </footer>
+    </div>
+  );
+}

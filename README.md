@@ -1,0 +1,232 @@
+# IndicLens — Multilingual Document OCR & Translator
+
+IndicLens is a full-stack Indian-language document accessibility application combining local **Tesseract OCR** (`pytesseract` + Pillow) with a **BHASHINI Dhruva** integration layer.
+
+> [!NOTE]
+> **Integration Status:** Translation currently runs in explicit **demo / simulated mode (`BHASHINI_MODE=mock`)** because live BHASHINI developer access and API credentials are pending approval. Simulated outputs are visibly labeled `DEMO / SIMULATED` and are never presented as live BHASHINI translations.
+
+---
+
+## Key Features
+
+- **Document Image Upload & Preview**: Drag-and-drop or browse `JPG`, `JPEG`, and `PNG` images up to 10 MB with client- and server-side format, MIME, and binary header validation.
+- **Local OCR (`pytesseract` + Pillow)**: In-memory image preprocessing (EXIF orientation normalization, alpha flattening, grayscale conversion, autocontrast, and small-image upscaling) with zero permanent file storage.
+- **Safe Unicode Normalization**: Canonicalizes combining sequences (NFC), removes always-spurious zero-width artifacts (`U+200B`, `U+FEFF`), and strips trailing word-boundary `U+200C` (ZWNJ) artifacts emitted by Tesseract's Tamil model while preserving raw OCR output (`raw_extracted_text`) for inspection.
+- **Honest Capability Detection**: Dynamically detects whether Tesseract is installed and queries installed language packs (`tesseract --list-langs`), rather than claiming unavailable languages are supported.
+- **Editable Extracted Text**: Review and correct extracted text before translation with live character count, copy support, and a raw-OCR comparison toggle when normalization is applied.
+- **BHASHINI Dhruva Adapter**: Implements official BHASHINI Dhruva pipeline schemas (`ocr` and `translation`) with strict separation between `mock` and `live` modes and no silent fallback to mock on live errors.
+- **Export**: Copy translated text or download it as a `.txt` file (`indiclens-translation-<lang>.txt`).
+
+---
+
+## Technology Stack
+
+- **Frontend**: Next.js 16 (App Router), React 19, TypeScript, Tailwind CSS v4, `lucide-react`
+- **Backend**: Python 3.11+ (verified on 3.14), FastAPI, Pydantic v2, `pydantic-settings`, `httpx`, Pillow, `pytesseract`
+- **Local OCR Engine**: Tesseract OCR (verified on v5.5.3 on Windows)
+- **Cloud Language Integration**: BHASHINI Dhruva Inference Pipeline API (`https://dhruva-api.bhashini.gov.in/services/inference/pipeline`)
+
+---
+
+## Architecture
+
+IndicLens separates local document OCR from cloud translation across two decoupled services:
+
+1. **Next.js Frontend (`frontend/`)**: Provides the single-workspace UI and communicates exclusively with the FastAPI backend via `frontend/src/lib/api.ts`. No API keys or credentials exist in client code.
+2. **FastAPI Backend (`backend/`)**:
+   - `app/services/ocr_service.py`: Validates uploaded images in memory, checks Tesseract runtime availability and installed packs, preprocesses images with Pillow, executes local OCR, and applies safe Unicode normalization while preserving `raw_extracted_text`.
+   - `app/integrations/bhashini/`: Implements the async Dhruva HTTP client (`client.py`) and configuration validator (`provider.py`) without hardcoding unverified model `serviceId` values.
+   - `app/services/translation_service.py`: Dispatches strictly to `MockTranslationProvider` (`BHASHINI_MODE=mock`) or `BhashiniTranslationProvider` (`BHASHINI_MODE=live`).
+
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for additional pipeline details.
+
+---
+
+## Project Structure
+
+```text
+IndicLens/
+  backend/
+    app/
+      api/
+        ocr.py
+        translation.py
+      core/
+        config.py
+        languages.py
+      integrations/
+        bhashini/
+          client.py
+          provider.py
+      services/
+        ocr_service.py
+        translation_service.py
+      main.py
+      models.py
+    tests/
+      test_api.py
+    .env.example
+    requirements.txt
+  docs/
+    ARCHITECTURE.md
+  frontend/
+    src/
+      app/
+        globals.css
+        layout.tsx
+        page.tsx
+      components/
+        ui/
+          badge.tsx
+          button.tsx
+          card.tsx
+          textarea.tsx
+        Header.tsx
+        ImagePreview.tsx
+        LanguageSelector.tsx
+        OCRResult.tsx
+        TranslationPanel.tsx
+        UploadPanel.tsx
+      lib/
+        api.ts
+        utils.ts
+      types/
+        index.ts
+    .env.example
+    package.json
+  sample_images/
+    sample_clinic_slip_en.jpg
+    sample_notice_en.png
+    sample_notice_hi.png
+    sample_notice_ta.png
+  .gitignore
+  README.md
+```
+
+---
+
+## Prerequisites
+
+- **Python 3.11+**
+- **Node.js 20+** and `npm`
+- **Tesseract OCR** (required for local text extraction)
+
+---
+
+## Windows Installation & Setup
+
+### 1. Install Tesseract OCR and Language Packs (Windows)
+
+1. Install Tesseract OCR via `winget` or the UB-Mannheim installer:
+   ```powershell
+   winget install --id UB-Mannheim.TesseractOCR
+   ```
+   Or download from <https://github.com/UB-Mannheim/tesseract/wiki>.
+2. During setup, select the Indian-script language packs you need (for example Hindi `hin` and Tamil `tam`), **or** download `<lang>.traineddata` files from <https://github.com/tesseract-ocr/tessdata_fast> and copy them to:
+   ```text
+   C:\Program Files\Tesseract-OCR\tessdata\
+   ```
+3. Ensure `C:\Program Files\Tesseract-OCR` is on your system `PATH`, or set `TESSERACT_CMD` in `backend/.env`:
+   ```env
+   TESSERACT_CMD=C:\Program Files\Tesseract-OCR\tesseract.exe
+   ```
+4. Verify your installation:
+   ```powershell
+   "C:\Program Files\Tesseract-OCR\tesseract.exe" --version
+   "C:\Program Files\Tesseract-OCR\tesseract.exe" --list-langs
+   ```
+
+### 2. Backend Setup (FastAPI)
+
+```powershell
+cd backend
+python -m venv .venv
+.\.venv\Scripts\activate
+pip install -r requirements.txt
+copy .env.example .env
+uvicorn app.main:app --reload --port 8000
+```
+
+- API base URL: `http://127.0.0.1:8000`
+- OpenAPI docs: `http://127.0.0.1:8000/docs`
+
+### 3. Frontend Setup (Next.js)
+
+```powershell
+cd frontend
+copy .env.example .env.local
+npm install
+npm run dev
+```
+
+- Web UI: `http://localhost:3000`
+- For a production build locally: `npm run build` followed by `npm run start -- -p 3000 -H 127.0.0.1`
+
+---
+
+## Enabling Live BHASHINI Integration (When Approved)
+
+By default, `backend/.env.example` sets `BHASHINI_MODE=mock`. Live BHASHINI translation is pending developer access approval. Once credentials are issued from the [BHASHINI Developer Portal](https://bhashini-developer-portal.bhashini.co.in/docs/get-started):
+
+1. Update `backend/.env` (never commit `.env`):
+   ```env
+   BHASHINI_MODE=live
+   BHASHINI_INFERENCE_API_KEY=<your-inference-api-key>
+   BHASHINI_USER_ID=<your-user-id>
+   BHASHINI_ULCA_API_KEY=<your-ulca-api-key>
+   BHASHINI_TRANSLATION_SERVICE_ID=<your-translation-service-id>
+   # Optional if using BHASHINI OCR:
+   BHASHINI_OCR_SERVICE_ID=<your-ocr-service-id>
+   ```
+2. Restart the FastAPI backend.
+3. Confirm readiness via `GET /api/integrations/bhashini/status` or the status badge in the IndicLens header.
+
+---
+
+## API Endpoints
+
+| Method | Endpoint | Description |
+| --- | --- | --- |
+| `GET` | `/api/health` | Service health, Tesseract availability, and active BHASHINI mode |
+| `GET` | `/api/languages` | Language catalog distinguishing installed local Tesseract packs from BHASHINI live readiness |
+| `GET` | `/api/integrations/bhashini/status` | Non-secret BHASHINI configuration and readiness status |
+| `POST` | `/api/ocr/extract` | Multipart upload (`file`, `source_language`) returning `extracted_text`, `raw_extracted_text`, and `normalization_applied` |
+| `POST` | `/api/translate` | JSON translation (`text`, `source_language`, `target_language`) via live BHASHINI or explicit mock mode |
+
+---
+
+## Sample-Based OCR Test Results
+
+Measured against `POST /api/ocr/extract` using Tesseract OCR `v5.5.3` (`eng`, `hin`, `tam`) on the clean synthetic notices in `sample_images/`. These are **sample-based results** on printed test images and are not general benchmarks for scanned or handwritten documents.
+
+| Language | Sample Image | Raw Char Acc (Before → After Norm) | WS-Norm Char Acc (Before → After Norm) | Word Acc (Before → After Norm) | Notes |
+| --- | --- | --- | --- | --- | --- |
+| English (`en`) | `sample_images/sample_notice_en.png` | `100.00%` → `100.00%` | `100.00%` → `100.00%` | `100.00%` → `100.00%` (`0` edits) | Exact match |
+| Hindi (`hi`) | `sample_images/sample_notice_hi.png` | `100.00%` → `100.00%` | `100.00%` → `100.00%` | `100.00%` → `100.00%` (`0` edits) | Exact match |
+| Tamil (`ta`) | `sample_images/sample_notice_ta.png` | `93.55%` → `97.42%` | `94.84%` → `98.71%` | `68.42%` (`6` edits) → `94.74%` (`1` edit) | Safe Unicode normalization removed 6 trailing `U+200C` (ZWNJ) artifacts; 1 real OCR misrecognition remains (`டிஜிட்டல்` read as `மூஜிட்டல்`) |
+
+---
+
+## Testing & Verification
+
+Run all automated backend tests (from `backend/`):
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests -v
+```
+
+Run frontend lint and production build (from `frontend/`):
+
+```powershell
+npm run lint
+npm run build
+```
+
+---
+
+## Current Limitations
+
+- **Simulated Translation Only**: `BHASHINI_MODE` defaults to `mock`; live translation cannot run until BHASHINI developer credentials and service IDs are configured.
+- **Local OCR Language Coverage**: Only languages whose `.traineddata` files are installed locally in Tesseract (`eng`, `hin`, `tam` in the verified environment) can run local OCR.
+- **Tamil OCR Recognition Errors**: While safe Unicode normalization removes trailing `U+200C` artifacts, genuine character misrecognitions (e.g., `டிஜிட்டல்` → `மூஜிட்டல்`) can still occur and must be corrected in the editable text panel.
+- **Scope**: Single-image upload (`JPG`, `JPEG`, `PNG`, max 10 MB); PDF processing, user accounts, and persistent history are not included in this MVP.
