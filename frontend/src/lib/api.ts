@@ -55,7 +55,10 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
         ...init?.headers,
       },
     });
-  } catch {
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") {
+      throw err;
+    }
     throw new ApiClientError(
       `Unable to reach the IndicLens backend at ${API_BASE_URL}. Ensure the FastAPI server is running.`,
       0
@@ -83,7 +86,8 @@ export async function fetchBhashiniStatus(): Promise<BhashiniStatusResponse> {
 
 export async function extractTextFromImage(
   file: File,
-  sourceLanguage: string
+  sourceLanguage: string,
+  signal?: AbortSignal
 ): Promise<OCRResponse> {
   const formData = new FormData();
   formData.append("file", file);
@@ -94,8 +98,12 @@ export async function extractTextFromImage(
     response = await fetch(`${API_BASE_URL}/api/ocr/extract`, {
       method: "POST",
       body: formData,
+      signal,
     });
-  } catch {
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") {
+      throw err;
+    }
     throw new ApiClientError(
       `Unable to reach the IndicLens backend at ${API_BASE_URL}. Ensure the FastAPI server is running.`,
       0
@@ -110,7 +118,8 @@ export async function extractTextFromImage(
 }
 
 export async function translateText(
-  payload: TranslationRequest
+  payload: TranslationRequest,
+  signal?: AbortSignal
 ): Promise<TranslationResponse> {
   return requestJson<TranslationResponse>("/api/translate", {
     method: "POST",
@@ -118,5 +127,6 @@ export async function translateText(
       "Content-Type": "application/json",
     },
     body: JSON.stringify(payload),
+    signal,
   });
 }

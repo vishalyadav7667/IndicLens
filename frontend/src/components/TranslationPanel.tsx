@@ -56,6 +56,7 @@ export function TranslationPanel({
 
   const srcLangObj = languages.find((l) => l.code === sourceLanguage);
   const tgtLangObj = languages.find((l) => l.code === targetLanguage);
+  const isSameLanguage = Boolean(sourceLanguage && targetLanguage && sourceLanguage === targetLanguage);
 
   const handleCopy = async () => {
     if (!translationResult?.translated_text) return;
@@ -84,18 +85,18 @@ export function TranslationPanel({
   };
 
   return (
-    <Card className="flex flex-col">
-      <CardHeader className="flex flex-row items-center justify-between space-y-0">
-        <div className="flex items-center gap-2">
-          <Languages className="h-4 w-4 text-slate-500" />
+    <Card className="flex min-w-0 flex-col">
+      <CardHeader className="flex flex-wrap items-center justify-between gap-2 space-y-0">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <Languages className="h-4 w-4 shrink-0 text-slate-500" />
           <CardTitle>Translated Output</CardTitle>
-        </div>
-        <div className="flex items-center gap-2">
           {translationResult && (
             <Badge variant={translationResult.is_simulated ? "amber" : "blue"}>
               {translationResult.is_simulated ? "DEMO / SIMULATED" : "BHASHINI Live"}
             </Badge>
           )}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
           <Button
             type="button"
             variant="outline"
@@ -152,8 +153,13 @@ export function TranslationPanel({
           <Button
             type="button"
             onClick={onTranslate}
-            disabled={isTranslating || !sourceText.trim() || languages.length === 0}
-            className="sm:mb-0"
+            disabled={
+              isTranslating ||
+              !sourceText.trim() ||
+              languages.length === 0 ||
+              isSameLanguage
+            }
+            className="w-full sm:w-auto"
           >
             {isTranslating ? (
               <>
@@ -169,7 +175,7 @@ export function TranslationPanel({
           </Button>
         </div>
 
-        <div className="flex items-center gap-2 text-xs text-slate-600">
+        <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
           <span className="font-medium text-slate-700">
             {srcLangObj ? `${srcLangObj.name} (${srcLangObj.code})` : sourceLanguage}
           </span>
@@ -178,6 +184,20 @@ export function TranslationPanel({
             {tgtLangObj ? `${tgtLangObj.name} (${tgtLangObj.code})` : targetLanguage}
           </span>
         </div>
+
+        {isSameLanguage && (
+          <div
+            role="status"
+            className="flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800"
+          >
+            <Info className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>
+              Source and target languages are both set to{" "}
+              {tgtLangObj ? `${tgtLangObj.name} (${tgtLangObj.code})` : targetLanguage}.
+              Select a different target language to translate.
+            </span>
+          </div>
+        )}
 
         {bhashiniStatus && !bhashiniStatus.live_ready && (
           <div className="flex items-start gap-2 rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700">
@@ -195,10 +215,10 @@ export function TranslationPanel({
             className="flex items-start gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700"
           >
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-            <div className="space-y-1">
-              <p className="font-medium">{translationError}</p>
+            <div className="min-w-0 space-y-1">
+              <p className="break-words font-medium">{translationError}</p>
               {translationErrorDetail && (
-                <p className="text-red-600">{translationErrorDetail}</p>
+                <p className="break-words text-red-600">{translationErrorDetail}</p>
               )}
             </div>
           </div>
@@ -209,11 +229,11 @@ export function TranslationPanel({
           value={translationResult?.translated_text ?? ""}
           rows={9}
           placeholder="Translated text will appear here."
-          className="min-h-[190px] flex-1 resize-y bg-slate-50/50 font-sans text-sm leading-relaxed"
+          className="min-h-[190px] flex-1 resize-y break-words bg-slate-50/50 font-sans text-sm leading-relaxed"
         />
 
-        <div className="flex items-center justify-between text-xs text-slate-500">
-          <span>
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+          <span className="min-w-0 break-words">
             {translationResult
               ? `Provider: ${translationResult.provider}`
               : "Waiting for translation"}

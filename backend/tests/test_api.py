@@ -11,6 +11,7 @@ import httpx
 import pytest
 from PIL import Image, ImageDraw
 
+from app.api.ocr import read_upload_bounded
 from app.core.config import Settings
 from app.integrations.bhashini.client import BhashiniClientError
 from app.main import app
@@ -269,3 +270,111 @@ def test_translation_live_mode_upstream_error_propagates_without_mock_fallback()
             json={"text": "Hello", "source_language": "en", "target_language": "hi"},
         )
     assert res.status_code == 502
+
+
+def test_bounded_upload_reader_enforces_exact_boundary_and_stops_early():
+    class _ChunkedDummyUpload:
+        def __init__(self, chunks: list[bytes], size: int | None = None) -> None:
+            self._chunks = list(chunks)
+            self.size = size
+            self.reads = 0
+
+        async def read(self, n: int = -1) -> bytes:
+            self.reads += 1
+            if not self._chunks:
+                return b""
+            return self._chunks.pop(0)
+
+    exact = _ChunkedDummyUpload([b"a" * 512, b"b" * 512])
+    data = asyncio.run(read_upload_bounded(exact, max_size_bytes=1024, chunk_size=512))  # type: ignore[arg-type]
+    assert len(data) == 1024
+
+    oversized = _ChunkedDummyUpload([b"a" * 512, b"b" * 512, b"c" * 1, b"d" * 512])
+    with pytest.raises(Exception) as exc_info:
+        asyncio.run(read_upload_bounded(oversized, max_size_bytes=1024, chunk_size=512))  # type: ignore[arg-type]
+    assert getattr(exc_info.value, "status_code", None) == 413
+    # Stopped reading at the 3rd chunk that crossed 1024 bytes without reading the 4th chunk
+    assert oversized.reads == 3
+
+
+def test_ocr_rejects_excessive_image_dimensions_and_decompression_bomb():
+    # Minimal PNG with valid IHDR reporting 12000x100 dimensions (>10,000px limit)
+    huge_dim_img = Image.new("RGB", (100, 100), color=(255, 255, 255))
+    buf = io.BytesIO()
+    huge_dim_img.save(buf, format="PNG")
+    # Patch Settings to use smaller dimension/pixel bounds to test cleanly without allocating 12000px
+    tight_settings = Settings(MAX_IMAGE_DIMENSION=50, MAX_IMAGE_PIXELS=2000)
+    with patch("app.api.ocr.get_settings", return_value=tight_settings):
+        res = _request(
+            "POST",
+            "/api/ocr/extract",
+            files={"file": ("wide.png", buf.getvalue(), "image/png")},
+            data={"source_language": "en"},
+        )
+    assert res.status_code == 400
+    assert "dimensions" in res.json()["detail"]["message"].lower()
+
+    with patch("app.services.ocr_service.Image.open", side_effect=Image.DecompressionBombError("bomb")):
+        res_bomb = _request(
+            "POST",
+            "/api/ocr/extract",
+            files={"file": ("bomb.png", buf.getvalue(), "image/png")},
+            data={"source_language": "en"},
+        )
+    assert res_bomb.status_code == 400
+    assert "decompression" in res_bomb.json()["detail"]["message"].lower()
+
+
+def test_bhashini_ocr_not_reported_operational_even_when_configured():
+    live_ocr_settings = Settings(
+        BHASHINI_MODE="live",
+        BHASHINI_INFERENCE_API_KEY="dummy-test-key",
+        BHASHINI_OCR_SERVICE_ID="configured-ocr-id",
+        BHASHINI_TRANSLATION_SERVICE_ID="configured-trans-id",
+    )
+    with patch("app.api.translation.get_settings", return_value=live_ocr_settings):
+        lang_res = _request("GET", "/api/languages")
+        status_res = _request("GET", "/api/integrations/bhashini/status")
+
+    assert lang_res.status_code == 200
+    lang_body = lang_res.json()
+    assert lang_body["bhashini_live_ready"] is True
+    assert lang_body["bhashini_ocr_live_operational"] is False
+    en = next(item for item in lang_body["languages"] if item["code"] == "en")
+    assert en["bhashini_live_ocr_configured"] is False
+    assert en["bhashini_live_ocr_operational"] is False
+    assert en["bhashini_live_translation_configured"] is True
+
+    assert status_res.status_code == 200
+    status_body = status_res.json()
+    assert status_body["ocr_service_id_set"] is True
+    assert status_body["ocr_adapter_implemented"] is True
+    assert status_body["ocr_live_operational"] is False
+    assert status_body["translation_live_operational"] is True
+
+
+def test_translation_rejects_same_source_and_target_language():
+    res_mock = _request(
+        "POST",
+        "/api/translate",
+        json={"text": "Hello", "source_language": "en", "target_language": "en"},
+    )
+    assert res_mock.status_code == 400
+    assert "different" in res_mock.json()["detail"]["message"].lower()
+
+    live_settings = Settings(
+        BHASHINI_MODE="live",
+        BHASHINI_INFERENCE_API_KEY="dummy-test-key",
+        BHASHINI_TRANSLATION_SERVICE_ID="configured-service-id",
+    )
+    with (
+        patch("app.api.translation.get_settings", return_value=live_settings),
+        patch("app.integrations.bhashini.client.BhashiniClient.run_translation", new=AsyncMock()) as mock_live,
+    ):
+        res_live = _request(
+            "POST",
+            "/api/translate",
+            json={"text": "नमस्ते", "source_language": "hi", "target_language": "hi"},
+        )
+    assert res_live.status_code == 400
+    mock_live.assert_not_called()

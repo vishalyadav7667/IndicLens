@@ -57,11 +57,9 @@ async def list_languages() -> LanguagesResponse:
             native_name=lang.native_name,
             tesseract_code=lang.tesseract_code,
             local_ocr_installed=(lang.tesseract_code in installed_set),
-            bhashini_live_ocr_configured=(
-                settings.bhashini_mode == "live"
-                and bhashini_status.inference_api_key_set
-                and bhashini_status.ocr_service_id_set
-            ),
+            # BHASHINI OCR adapter exists in code, but /api/ocr/extract currently routes only to local Tesseract
+            bhashini_live_ocr_configured=False,
+            bhashini_live_ocr_operational=False,
             bhashini_live_translation_configured=bhashini_status.live_ready,
             demo_translation_available=(settings.bhashini_mode == "mock"),
         )
@@ -89,6 +87,7 @@ async def list_languages() -> LanguagesResponse:
         local_ocr=runtime,
         bhashini_mode=settings.bhashini_mode,
         bhashini_live_ready=bhashini_status.live_ready,
+        bhashini_ocr_live_operational=False,
         capability_note=note,
     )
 

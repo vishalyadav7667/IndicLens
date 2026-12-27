@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { AlertCircle, Loader2, ScanText, Terminal } from "lucide-react";
 import { Header } from "@/components/Header";
 import { UploadPanel } from "@/components/UploadPanel";
@@ -43,11 +43,41 @@ export default function IndicLensWorkspacePage() {
   const [ocrErrorDetail, setOcrErrorDetail] = useState<string | null>(null);
   const [ocrMeta, setOcrMeta] = useState<OCRResponse | null>(null);
   const [extractedText, setExtractedText] = useState("");
+  const [showRawOcr, setShowRawOcr] = useState(false);
+  const [isTextEdited, setIsTextEdited] = useState(false);
+  const [preservedEditsNotice, setPreservedEditsNotice] = useState<string | null>(null);
+  const [pendingExtractConfirm, setPendingExtractConfirm] = useState(false);
 
   const [isTranslating, setIsTranslating] = useState(false);
   const [translationError, setTranslationError] = useState<string | null>(null);
   const [translationErrorDetail, setTranslationErrorDetail] = useState<string | null>(null);
   const [translationResult, setTranslationResult] = useState<TranslationResponse | null>(null);
+
+  const ocrSeqRef = useRef(0);
+  const ocrAbortRef = useRef<AbortController | null>(null);
+  const translateSeqRef = useRef(0);
+  const translateAbortRef = useRef<AbortController | null>(null);
+
+  const invalidateInFlightOcr = useCallback(() => {
+    ocrSeqRef.current += 1;
+    if (ocrAbortRef.current) {
+      ocrAbortRef.current.abort();
+      ocrAbortRef.current = null;
+    }
+    setIsExtracting(false);
+  }, []);
+
+  const invalidateInFlightTranslation = useCallback(() => {
+    translateSeqRef.current += 1;
+    if (translateAbortRef.current) {
+      translateAbortRef.current.abort();
+      translateAbortRef.current = null;
+    }
+    setIsTranslating(false);
+    setTranslationResult(null);
+    setTranslationError(null);
+    setTranslationErrorDetail(null);
+  }, []);
 
   const applyRuntimeMetadata = useCallback(
     (
@@ -126,6 +156,35 @@ export default function IndicLensWorkspacePage() {
     };
   }, [previewUrl]);
 
+  useEffect(() => {
+    return () => {
+      if (ocrAbortRef.current) ocrAbortRef.current.abort();
+      if (translateAbortRef.current) translateAbortRef.current.abort();
+    };
+  }, []);
+
+  const resetDocumentContext = (reason: "changed" | "removed") => {
+    invalidateInFlightOcr();
+    invalidateInFlightTranslation();
+    setOcrMeta(null);
+    setShowRawOcr(false);
+    setOcrError(null);
+    setOcrErrorDetail(null);
+    setPendingExtractConfirm(false);
+
+    if (isTextEdited && extractedText.trim()) {
+      setPreservedEditsNotice(
+        reason === "removed"
+          ? "Image removed. Your manually edited text was preserved."
+          : "Document replaced. Your manually edited text was preserved."
+      );
+    } else {
+      setExtractedText("");
+      setIsTextEdited(false);
+      setPreservedEditsNotice(null);
+    }
+  };
+
   const handleFileSelected = (file: File) => {
     if (previewUrl) {
       URL.revokeObjectURL(previewUrl);
@@ -133,8 +192,7 @@ export default function IndicLensWorkspacePage() {
     const nextUrl = URL.createObjectURL(file);
     setSelectedFile(file);
     setPreviewUrl(nextUrl);
-    setOcrError(null);
-    setOcrErrorDetail(null);
+    resetDocumentContext("changed");
   };
 
   const handleRemoveFile = () => {
@@ -143,25 +201,72 @@ export default function IndicLensWorkspacePage() {
     }
     setSelectedFile(null);
     setPreviewUrl(null);
-    setOcrError(null);
-    setOcrErrorDetail(null);
+    resetDocumentContext("removed");
   };
 
-  const handleExtractText = async () => {
+  const handleSourceLanguageChange = (code: string) => {
+    setSourceLanguage(code);
+    invalidateInFlightTranslation();
+  };
+
+  const handleTargetLanguageChange = (code: string) => {
+    setTargetLanguage(code);
+    invalidateInFlightTranslation();
+  };
+
+  const handleTextChange = (value: string) => {
+    setExtractedText(value);
+    const baseline = ocrMeta?.extracted_text ?? "";
+    setIsTextEdited(value !== baseline && value.trim().length > 0);
+    if (!value.trim()) {
+      setPreservedEditsNotice(null);
+      setPendingExtractConfirm(false);
+    }
+    invalidateInFlightTranslation();
+  };
+
+  const handleDiscardEdits = () => {
+    setExtractedText("");
+    setIsTextEdited(false);
+    setPreservedEditsNotice(null);
+    setPendingExtractConfirm(false);
+    setOcrMeta(null);
+    setShowRawOcr(false);
+    invalidateInFlightTranslation();
+  };
+
+  const runExtraction = async () => {
     if (!selectedFile) return;
+
+    invalidateInFlightOcr();
+    invalidateInFlightTranslation();
+
+    const seq = ++ocrSeqRef.current;
+    const controller = new AbortController();
+    ocrAbortRef.current = controller;
+
+    setPendingExtractConfirm(false);
+    setPreservedEditsNotice(null);
+    setShowRawOcr(false);
     setIsExtracting(true);
     setOcrError(null);
     setOcrErrorDetail(null);
 
     try {
-      const result = await extractTextFromImage(selectedFile, sourceLanguage);
+      const result = await extractTextFromImage(
+        selectedFile,
+        sourceLanguage,
+        controller.signal
+      );
+      if (seq !== ocrSeqRef.current) return;
       setOcrMeta(result);
       setExtractedText(result.extracted_text);
-      // Clear stale translation when fresh OCR completes
-      setTranslationResult(null);
-      setTranslationError(null);
-      setTranslationErrorDetail(null);
+      setIsTextEdited(false);
     } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") {
+        return;
+      }
+      if (seq !== ocrSeqRef.current) return;
       if (err instanceof ApiClientError) {
         setOcrError(err.message);
         setOcrErrorDetail(err.detail ?? null);
@@ -169,24 +274,50 @@ export default function IndicLensWorkspacePage() {
         setOcrError("OCR extraction failed unexpectedly.");
       }
     } finally {
-      setIsExtracting(false);
+      if (seq === ocrSeqRef.current) {
+        setIsExtracting(false);
+        ocrAbortRef.current = null;
+      }
     }
   };
 
+  const handleExtractText = () => {
+    if (!selectedFile) return;
+    if (isTextEdited && extractedText.trim()) {
+      setPendingExtractConfirm(true);
+      return;
+    }
+    void runExtraction();
+  };
+
   const handleTranslate = async () => {
-    if (!extractedText.trim()) return;
+    if (!extractedText.trim() || sourceLanguage === targetLanguage) return;
+
+    invalidateInFlightTranslation();
+    const seq = ++translateSeqRef.current;
+    const controller = new AbortController();
+    translateAbortRef.current = controller;
+
     setIsTranslating(true);
     setTranslationError(null);
     setTranslationErrorDetail(null);
 
     try {
-      const result = await translateText({
-        text: extractedText,
-        source_language: sourceLanguage,
-        target_language: targetLanguage,
-      });
+      const result = await translateText(
+        {
+          text: extractedText,
+          source_language: sourceLanguage,
+          target_language: targetLanguage,
+        },
+        controller.signal
+      );
+      if (seq !== translateSeqRef.current) return;
       setTranslationResult(result);
     } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") {
+        return;
+      }
+      if (seq !== translateSeqRef.current) return;
       if (err instanceof ApiClientError) {
         setTranslationError(err.message);
         setTranslationErrorDetail(err.detail ?? null);
@@ -194,14 +325,15 @@ export default function IndicLensWorkspacePage() {
         setTranslationError("Translation request failed unexpectedly.");
       }
     } finally {
-      setIsTranslating(false);
+      if (seq === translateSeqRef.current) {
+        setIsTranslating(false);
+        translateAbortRef.current = null;
+      }
     }
   };
 
   const handleClearTranslation = () => {
-    setTranslationResult(null);
-    setTranslationError(null);
-    setTranslationErrorDetail(null);
+    invalidateInFlightTranslation();
   };
 
   const selectedSourceMeta = languages.find((l) => l.code === sourceLanguage);
@@ -211,7 +343,7 @@ export default function IndicLensWorkspacePage() {
     !selectedSourceMeta.local_ocr_installed;
 
   return (
-    <div className="flex min-h-screen flex-col bg-slate-50">
+    <div className="flex min-h-screen flex-col overflow-x-hidden bg-slate-50">
       <Header
         bhashiniStatus={bhashiniStatus}
         localOcrStatus={localOcrStatus}
@@ -225,11 +357,11 @@ export default function IndicLensWorkspacePage() {
             role="alert"
             className="flex flex-col justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-800 sm:flex-row sm:items-center"
           >
-            <div className="flex items-start gap-2.5">
+            <div className="flex min-w-0 items-start gap-2.5">
               <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-              <div>
+              <div className="min-w-0">
                 <p className="font-semibold">Backend Connection Error</p>
-                <p className="mt-0.5 text-red-700">{backendError}</p>
+                <p className="mt-0.5 break-words text-red-700">{backendError}</p>
               </div>
             </div>
             <Button type="button" variant="outline" size="sm" onClick={handleRetryConnection}>
@@ -245,11 +377,11 @@ export default function IndicLensWorkspacePage() {
           >
             <div className="flex items-start gap-2.5">
               <Terminal className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
-              <div className="space-y-1">
+              <div className="min-w-0 space-y-1">
                 <p className="font-semibold">
                   Tesseract OCR is not installed on this machine
                 </p>
-                <p className="text-amber-800">
+                <p className="break-words text-amber-800">
                   {localOcrStatus.windows_install_instructions}
                 </p>
               </div>
@@ -258,13 +390,13 @@ export default function IndicLensWorkspacePage() {
         )}
 
         {/* Upload & OCR Configuration Section */}
-        <Card>
+        <Card className="min-w-0">
           <CardHeader>
             <CardTitle>Document Upload &amp; OCR Configuration</CardTitle>
           </CardHeader>
           <CardContent className="space-y-5">
             <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-              <div className="lg:col-span-7">
+              <div className="min-w-0 lg:col-span-7">
                 {selectedFile && previewUrl ? (
                   <ImagePreview
                     file={selectedFile}
@@ -277,13 +409,13 @@ export default function IndicLensWorkspacePage() {
                 )}
               </div>
 
-              <div className="flex flex-col justify-between space-y-4 rounded-md border border-slate-200 bg-slate-50/70 p-4 lg:col-span-5">
+              <div className="flex min-w-0 flex-col justify-between space-y-4 rounded-md border border-slate-200 bg-slate-50/70 p-4 lg:col-span-5">
                 <div className="space-y-4">
                   <LanguageSelector
                     id="source-language"
                     label="Source Document Language (OCR)"
                     value={sourceLanguage}
-                    onChange={setSourceLanguage}
+                    onChange={handleSourceLanguageChange}
                     languages={languages}
                     mode="ocr"
                     disabled={isExtracting || languages.length === 0}
@@ -301,7 +433,7 @@ export default function IndicLensWorkspacePage() {
                       <p className="font-medium">
                         Language pack &ldquo;{selectedSourceMeta?.tesseract_code}&rdquo; is not installed locally.
                       </p>
-                      <p className="mt-1 text-[11px]">
+                      <p className="mt-1 break-words text-[11px]">
                         {localOcrStatus.indic_tessdata_instructions}
                       </p>
                     </div>
@@ -313,11 +445,39 @@ export default function IndicLensWorkspacePage() {
                       className="flex items-start gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-2.5 text-xs text-red-700"
                     >
                       <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-                      <div className="space-y-1">
-                        <p className="font-medium">{ocrError}</p>
+                      <div className="min-w-0 space-y-1">
+                        <p className="break-words font-medium">{ocrError}</p>
                         {ocrErrorDetail && (
-                          <p className="text-[11px] text-red-600">{ocrErrorDetail}</p>
+                          <p className="break-words text-[11px] text-red-600">{ocrErrorDetail}</p>
                         )}
+                      </div>
+                    </div>
+                  )}
+
+                  {pendingExtractConfirm && (
+                    <div
+                      role="alert"
+                      className="space-y-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs text-amber-900"
+                    >
+                      <p className="font-medium">
+                        Extracting text from this image will overwrite your edited text.
+                      </p>
+                      <div className="flex flex-wrap gap-2">
+                        <Button
+                          type="button"
+                          size="sm"
+                          onClick={() => void runExtraction()}
+                        >
+                          Replace &amp; Extract
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => setPendingExtractConfirm(false)}
+                        >
+                          Cancel
+                        </Button>
                       </div>
                     </div>
                   )}
@@ -353,23 +513,27 @@ export default function IndicLensWorkspacePage() {
         <section className="grid grid-cols-1 gap-6 lg:grid-cols-2">
           <OCRResult
             text={extractedText}
-            onChangeText={setExtractedText}
+            onChangeText={handleTextChange}
             ocrMeta={ocrMeta}
             isExtracting={isExtracting}
+            showRaw={showRawOcr}
+            onToggleShowRaw={() => setShowRawOcr((prev) => !prev)}
+            preservedEditsNotice={preservedEditsNotice}
+            onDiscardEdits={handleDiscardEdits}
           />
 
           <TranslationPanel
             languages={languages}
             sourceLanguage={sourceLanguage}
             targetLanguage={targetLanguage}
-            onTargetLanguageChange={setTargetLanguage}
+            onTargetLanguageChange={handleTargetLanguageChange}
             sourceText={extractedText}
             translationResult={translationResult}
             isTranslating={isTranslating}
             translationError={translationError}
             translationErrorDetail={translationErrorDetail}
             bhashiniStatus={bhashiniStatus}
-            onTranslate={handleTranslate}
+            onTranslate={() => void handleTranslate()}
             onClear={handleClearTranslation}
           />
         </section>

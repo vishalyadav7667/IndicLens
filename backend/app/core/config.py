@@ -23,6 +23,8 @@ class Settings(BaseSettings):
         alias="CORS_ORIGINS",
     )
     max_upload_size_mb: int = Field(default=10, alias="MAX_UPLOAD_SIZE_MB")
+    max_image_pixels: int = Field(default=25_000_000, alias="MAX_IMAGE_PIXELS")
+    max_image_dimension: int = Field(default=10_000, alias="MAX_IMAGE_DIMENSION")
 
     # Local Tesseract OCR
     tesseract_cmd: str = Field(default="", alias="TESSERACT_CMD")
@@ -49,10 +51,6 @@ class Settings(BaseSettings):
     @property
     def max_upload_size_bytes(self) -> int:
         return self.max_upload_size_mb * 1024 * 1024
-
-    @property
-    def has_bhashini_inference_credentials(self) -> bool:
-        return bool(self.bhashini_inference_api_key.strip())
 
 
 @lru_cache(maxsize=1)

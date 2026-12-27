@@ -15,6 +15,7 @@ export interface LanguageCapability {
   tesseract_code: string;
   local_ocr_installed: boolean;
   bhashini_live_ocr_configured: boolean;
+  bhashini_live_ocr_operational?: boolean;
   bhashini_live_translation_configured: boolean;
   demo_translation_available: boolean;
 }
@@ -33,6 +34,7 @@ export interface LanguagesResponse {
   local_ocr: LocalOCRRuntimeStatus;
   bhashini_mode: IntegrationMode;
   bhashini_live_ready: boolean;
+  bhashini_ocr_live_operational?: boolean;
   capability_note: string;
 }
 
@@ -45,6 +47,9 @@ export interface BhashiniStatusResponse {
   ulca_api_key_set: boolean;
   ocr_service_id_set: boolean;
   translation_service_id_set: boolean;
+  ocr_adapter_implemented?: boolean;
+  ocr_live_operational?: boolean;
+  translation_live_operational?: boolean;
   inference_url: string;
   message: string;
   developer_portal_url: string;

@@ -101,7 +101,8 @@ def get_tesseract_runtime_status(settings: Optional[Settings] = None) -> LocalOC
             indic_tessdata_instructions=INDIC_TESSDATA_INSTRUCTIONS,
         )
 
-    pytesseract.pytesseract.tesseract_cmd = exe_path
+    if pytesseract.pytesseract.tesseract_cmd != exe_path:
+        pytesseract.pytesseract.tesseract_cmd = exe_path
     version_str: Optional[str] = None
     installed_langs: List[str] = []
 
@@ -146,8 +147,10 @@ def validate_and_load_image(
     filename: Optional[str],
     content_type: Optional[str],
     max_size_bytes: int,
+    max_image_pixels: int = 25_000_000,
+    max_image_dimension: int = 10_000,
 ) -> ImageValidationResult:
-    """Validate uploaded image size, extension, MIME type, and actual image header."""
+    """Validate uploaded image size, extension, MIME type, dimensions, and actual image header."""
     if not file_bytes:
         raise OCRError("Uploaded file is empty.", status_code=400)
 
@@ -175,6 +178,19 @@ def validate_and_load_image(
 
     try:
         with Image.open(io.BytesIO(file_bytes)) as img:
+            width, height = img.size
+            if width <= 0 or height <= 0:
+                raise OCRError("Image has invalid dimensions.", status_code=400)
+            if width > max_image_dimension or height > max_image_dimension:
+                raise OCRError(
+                    f"Image dimensions ({width}x{height}) exceed the maximum allowed dimension of {max_image_dimension}px.",
+                    status_code=400,
+                )
+            if width * height > max_image_pixels:
+                raise OCRError(
+                    f"Image resolution ({width * height:,} pixels) exceeds the maximum allowed limit of {max_image_pixels:,} pixels.",
+                    status_code=400,
+                )
             img.verify()
         with Image.open(io.BytesIO(file_bytes)) as img:
             detected_format = (img.format or "").upper()
@@ -187,6 +203,12 @@ def validate_and_load_image(
             width, height = loaded.size
     except OCRError:
         raise
+    except Image.DecompressionBombError as exc:
+        raise OCRError(
+            "Image exceeds safe pixel-decompression limits and was rejected.",
+            status_code=400,
+            detail=str(exc),
+        ) from exc
     except (UnidentifiedImageError, OSError) as exc:
         raise OCRError(
             "Invalid or corrupted image file. Please upload a valid JPG, JPEG, or PNG image.",
@@ -298,6 +320,8 @@ def extract_text_local(
         filename=filename,
         content_type=content_type,
         max_size_bytes=cfg.max_upload_size_bytes,
+        max_image_pixels=cfg.max_image_pixels,
+        max_image_dimension=cfg.max_image_dimension,
     )
 
     runtime = get_tesseract_runtime_status(cfg)
@@ -319,7 +343,8 @@ def extract_text_local(
             ),
         )
 
-    pytesseract.pytesseract.tesseract_cmd = runtime.tesseract_path
+    if pytesseract.pytesseract.tesseract_cmd != runtime.tesseract_path:
+        pytesseract.pytesseract.tesseract_cmd = runtime.tesseract_path
     processed = preprocess_image_for_ocr(validated.image)
 
     try:

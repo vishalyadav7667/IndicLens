@@ -55,6 +55,7 @@ class LanguageCapability(BaseModel):
     tesseract_code: str
     local_ocr_installed: bool
     bhashini_live_ocr_configured: bool
+    bhashini_live_ocr_operational: bool = False
     bhashini_live_translation_configured: bool
     demo_translation_available: bool
 
@@ -73,6 +74,7 @@ class LanguagesResponse(BaseModel):
     local_ocr: LocalOCRRuntimeStatus
     bhashini_mode: Literal["mock", "live"]
     bhashini_live_ready: bool
+    bhashini_ocr_live_operational: bool = False
     capability_note: str
 
 
@@ -85,6 +87,9 @@ class BhashiniStatusResponse(BaseModel):
     ulca_api_key_set: bool
     ocr_service_id_set: bool
     translation_service_id_set: bool
+    ocr_adapter_implemented: bool = True
+    ocr_live_operational: bool = False
+    translation_live_operational: bool = False
     inference_url: str
     message: str
     developer_portal_url: str = "https://bhashini-developer-portal.bhashini.co.in/docs/get-started"

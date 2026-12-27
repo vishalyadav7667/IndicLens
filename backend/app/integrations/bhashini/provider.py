@@ -45,7 +45,10 @@ class BhashiniProvider:
                 "Configure the serviceId from your BHASHINI pipeline configuration."
             )
         else:
-            message = "BHASHINI live integration is configured and active."
+            message = (
+                "BHASHINI live translation is configured and active. "
+                "Local Tesseract handles OCR until BHASHINI OCR routing is enabled."
+            )
 
         return BhashiniStatusResponse(
             mode=cfg.bhashini_mode,
@@ -56,6 +59,9 @@ class BhashiniProvider:
             ulca_api_key_set=ulca_key_set,
             ocr_service_id_set=ocr_service_set,
             translation_service_id_set=translation_service_set,
+            ocr_adapter_implemented=True,
+            ocr_live_operational=False,
+            translation_live_operational=live_ready,
             inference_url=cfg.bhashini_inference_url,
             message=message,
         )

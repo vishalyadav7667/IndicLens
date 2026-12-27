@@ -110,6 +110,11 @@ async def translate_text(
         raise TranslationError(f"Unsupported source language '{source_language}'.", status_code=400)
     if tgt_code not in LANGUAGE_BY_CODE:
         raise TranslationError(f"Unsupported target language '{target_language}'.", status_code=400)
+    if src_code == tgt_code:
+        raise TranslationError(
+            "Source and target languages must be different. Select a different target language to translate.",
+            status_code=400,
+        )
 
     if cfg.bhashini_mode == "live":
         provider: TranslationProvider = BhashiniTranslationProvider(BhashiniProvider(cfg))

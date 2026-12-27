@@ -29,6 +29,3 @@ SUPPORTED_LANGUAGE_CATALOG: List[LanguageMeta] = [
 ]
 
 LANGUAGE_BY_CODE: Dict[str, LanguageMeta] = {lang.code: lang for lang in SUPPORTED_LANGUAGE_CATALOG}
-LANGUAGE_BY_TESSERACT: Dict[str, LanguageMeta] = {
-    lang.tesseract_code: lang for lang in SUPPORTED_LANGUAGE_CATALOG
-}

@@ -188,10 +188,10 @@ By default, `backend/.env.example` sets `BHASHINI_MODE=mock`. Live BHASHINI tran
 | Method | Endpoint | Description |
 | --- | --- | --- |
 | `GET` | `/api/health` | Service health, Tesseract availability, and active BHASHINI mode |
-| `GET` | `/api/languages` | Language catalog distinguishing installed local Tesseract packs from BHASHINI live readiness |
-| `GET` | `/api/integrations/bhashini/status` | Non-secret BHASHINI configuration and readiness status |
-| `POST` | `/api/ocr/extract` | Multipart upload (`file`, `source_language`) returning `extracted_text`, `raw_extracted_text`, and `normalization_applied` |
-| `POST` | `/api/translate` | JSON translation (`text`, `source_language`, `target_language`) via live BHASHINI or explicit mock mode |
+| `GET` | `/api/languages` | Language catalog distinguishing installed local Tesseract packs from operational BHASHINI capabilities (`bhashini_ocr_live_operational: false`) |
+| `GET` | `/api/integrations/bhashini/status` | Non-secret BHASHINI configuration, adapter implementation, and operational readiness flags |
+| `POST` | `/api/ocr/extract` | Bounded-stream multipart upload (`file`, `source_language`; max `10 MB`, `25M` px / `10,000` px dim) returning `extracted_text`, `raw_extracted_text`, and `normalization_applied` |
+| `POST` | `/api/translate` | JSON translation (`text`, `source_language`, `target_language`) via live BHASHINI or explicit mock mode; rejects `source_language == target_language` with HTTP `400` |
 
 ---
 
@@ -227,6 +227,8 @@ npm run build
 ## Current Limitations
 
 - **Simulated Translation Only**: `BHASHINI_MODE` defaults to `mock`; live translation cannot run until BHASHINI developer credentials and service IDs are configured.
+- **BHASHINI OCR Not Routed Yet**: The BHASHINI OCR adapter (`BhashiniProvider.extract_ocr`) is implemented in code for future use, but `/api/ocr/extract` currently uses local Tesseract OCR only.
+- **Request-Level Limits**: `POST /api/ocr/extract` reads uploaded files in bounded 64 KB chunks and rejects payloads above `MAX_UPLOAD_SIZE_MB` with HTTP `413`; in production deployments, configure reverse-proxy body limits (e.g., Nginx `client_max_body_size`) and rate limiting ahead of FastAPI/Starlette multipart parsing.
 - **Local OCR Language Coverage**: Only languages whose `.traineddata` files are installed locally in Tesseract (`eng`, `hin`, `tam` in the verified environment) can run local OCR.
 - **Tamil OCR Recognition Errors**: While safe Unicode normalization removes trailing `U+200C` artifacts, genuine character misrecognitions (e.g., `டிஜிட்டல்` → `மூஜிட்டல்`) can still occur and must be corrected in the editable text panel.
 - **Scope**: Single-image upload (`JPG`, `JPEG`, `PNG`, max 10 MB); PDF processing, user accounts, and persistent history are not included in this MVP.
