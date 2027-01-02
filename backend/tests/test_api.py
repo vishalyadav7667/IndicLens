@@ -561,7 +561,36 @@ def test_resolve_client_ip_ignores_untrusted_forwarded_headers():
     )
 
 
+def _levenshtein_distance(seq_a, seq_b) -> int:
+    """Compute Levenshtein edit distance for sequences of characters or tokens."""
+    dp = list(range(len(seq_b) + 1))
+    for i, item_a in enumerate(seq_a, start=1):
+        next_dp = [i]
+        for j, item_b in enumerate(seq_b, start=1):
+            cost = 0 if item_a == item_b else 1
+            next_dp.append(min(dp[j] + 1, next_dp[j - 1] + 1, dp[j - 1] + cost))
+        dp = next_dp
+    return dp[-1]
+
+
+def _compute_ocr_metrics(extracted_text: str, ground_truth: str) -> tuple[float, float, float]:
+    """Return (CER, WER, ground_truth_token_recall) after Unicode NFC & whitespace normalization."""
+    import unicodedata
+
+    norm_pred = unicodedata.normalize("NFC", " ".join(extracted_text.split()))
+    norm_ref = unicodedata.normalize("NFC", " ".join(ground_truth.split()))
+    cer = _levenshtein_distance(norm_pred, norm_ref) / max(1, len(norm_ref))
+    pred_words = norm_pred.split()
+    ref_words = norm_ref.split()
+    wer = _levenshtein_distance(pred_words, ref_words) / max(1, len(ref_words))
+    pred_word_set = set(pred_words)
+    ref_word_set = set(ref_words)
+    token_recall = len(pred_word_set & ref_word_set) / max(1, len(ref_word_set))
+    return cer, wer, token_recall
+
+
 def test_ocr_sample_notices_english_hindi_tamil():
+    import unicodedata
     from app.core.config import get_settings
     from app.services.ocr_service import get_tesseract_runtime_status
 
@@ -571,11 +600,38 @@ def test_ocr_sample_notices_english_hindi_tamil():
 
     repo_root = Path(__file__).resolve().parents[2]
     cases = [
-        ("en", "eng", "sample_notice_en.png", "MUNICIPAL TRANSPORT NOTICE"),
-        ("hi", "hin", "sample_notice_hi.png", "परिवहन"),
-        ("ta", "tam", "sample_notice_ta.png", "நகராட்சி"),
+        (
+            "en",
+            "eng",
+            "sample_notice_en.png",
+            "MUNICIPAL TRANSPORT NOTICE\nRoute 42 Express will depart at 08:30 AM.\nCarry exact change or digital pass.",
+            lambda ch: "A" <= ch <= "Z" or "a" <= ch <= "z",
+            50,
+            0.05,
+            0.10,
+        ),
+        (
+            "hi",
+            "hin",
+            "sample_notice_hi.png",
+            "नगर परिवहन सूचना\nरूट 42 एक्सप्रेस बस सुबह 08:30 बजे रवाना होगी।\nकृपया सही किराया या डिजिटल पास साथ रखें।",
+            lambda ch: "\u0900" <= ch <= "\u097f",
+            50,
+            0.08,
+            0.15,
+        ),
+        (
+            "ta",
+            "tam",
+            "sample_notice_ta.png",
+            "நகராட்சி போக்குவரத்து அறிவிப்பு\nவழித்தடம் 42 விரைவுப் பேருந்து காலை 08:30 மணிக்கு புறப்படும்.\nசரியான கட்டணம் அல்லது டிஜிட்டல் பயண அட்டையை கொண்டு\nவாருங்கள்.",
+            lambda ch: "\u0b80" <= ch <= "\u0bff",
+            80,
+            0.10,
+            0.20,
+        ),
     ]
-    for code, tess_code, filename, expected in cases:
+    for code, tess_code, filename, ground_truth, script_pred, min_script_chars, max_cer, max_wer in cases:
         if tess_code not in runtime.installed_tesseract_langs:
             pytest.skip(f"Language pack '{tess_code}' not installed")
         sample_path = repo_root / "sample_images" / filename
@@ -589,8 +645,29 @@ def test_ocr_sample_notices_english_hindi_tamil():
         )
         assert res.status_code == 200
         body = res.json()
-        assert expected in body["extracted_text"]
-        assert "\u200c" not in body["extracted_text"]
+        assert body["status"] == "success"
+        assert body["source_language"] == code
+        assert body["tesseract_lang"] == tess_code
+        assert body["provider"] == "Tesseract OCR (Local)"
+        assert body["mode"] == "local"
+
+        extracted = body["extracted_text"]
+        assert extracted.strip()
+        assert extracted == unicodedata.normalize("NFC", extracted)
+        assert "\u200c" not in extracted
+        assert "\u200b" not in extracted
+        assert "\ufeff" not in extracted
+
+        script_chars = sum(1 for ch in extracted if script_pred(ch))
+        assert script_chars >= min_script_chars, (
+            f"{code} expected >= {min_script_chars} script chars, got {script_chars}: {extracted!r}"
+        )
+        assert "42" in extracted and "08:30" in extracted, f"{code} missing numeric tokens: {extracted!r}"
+
+        cer, wer, token_recall = _compute_ocr_metrics(extracted, ground_truth)
+        assert cer <= max_cer, f"{code} CER {cer:.4f} exceeded {max_cer:.4f}: {extracted!r}"
+        assert wer <= max_wer, f"{code} WER {wer:.4f} exceeded {max_wer:.4f}: {extracted!r}"
+        assert token_recall >= 0.75, f"{code} token recall {token_recall:.2f} too low: {extracted!r}"
 
 
 def test_ocr_timeout_and_concurrency_controls():

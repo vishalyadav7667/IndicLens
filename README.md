@@ -229,9 +229,10 @@ Measured against `POST /api/ocr/extract` using Tesseract OCR `v5.5.3` (`eng`, `h
 
 | Language | Sample Image | Raw Char Acc (Before → After Norm) | WS-Norm Char Acc (Before → After Norm) | Word Acc (Before → After Norm) | Notes |
 | --- | --- | --- | --- | --- | --- |
-| English (`en`) | `sample_images/sample_notice_en.png` | `100.00%` → `100.00%` | `100.00%` → `100.00%` | `100.00%` → `100.00%` (`0` edits) | Exact match |
-| Hindi (`hi`) | `sample_images/sample_notice_hi.png` | `100.00%` → `100.00%` | `100.00%` → `100.00%` | `100.00%` → `100.00%` (`0` edits) | Exact match |
-| Tamil (`ta`) | `sample_images/sample_notice_ta.png` | `93.55%` → `97.42%` | `94.84%` → `98.71%` | `68.42%` (`6` edits) → `94.74%` (`1` edit) | Safe Unicode normalization removed 6 trailing `U+200C` (ZWNJ) artifacts; 1 real OCR misrecognition remains (`டிஜிட்டல்` read as `மூஜிட்டல்`) |
+| English (`en`) | `sample_images/sample_notice_en.png` | `100.00%` → `100.00%` | `100.00%` → `100.00%` | `100.00%` → `100.00%` (`0` edits) | Exact match (`CER 0.0000`, `WER 0.0000`) |
+| Hindi (`hi`) | `sample_images/sample_notice_hi.png` | `100.00%` → `100.00%` | `100.00%` → `100.00%` | `100.00%` → `100.00%` (`0` edits) | Exact match (`CER 0.0000`, `WER 0.0000`) |
+| Tamil (`ta`, baseline before 1.5x banner upscale) | `sample_images/sample_notice_ta.png` | `93.55%` → `97.42%` | `94.84%` → `98.71%` | `68.42%` (`6` edits) → `94.74%` (`1` edit) | Safe Unicode normalization removed 6 trailing `U+200C` (ZWNJ) artifacts; 1 misrecognition (`டிஜிட்டல்` → `மூஜிட்டல்`, `CER 0.0129`, `WER 0.0526`) |
+| Tamil (`ta`, with 1.5x short-height banner upscale) | `sample_images/sample_notice_ta.png` | `94.84%` → `100.00%` | `96.13%` → `100.00%` | `68.42%` (`6` edits) → `100.00%` (`0` edits) | Measured on Windows Tesseract `v5.5.3` (`CER 0.0000`, `WER 0.0000`); Linux `tesseract-ocr` versions/traineddata can still differ by character substitutions |
 
 ---
 
@@ -309,5 +310,5 @@ See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for full CI, container, API routing
 - **Unverified Container Runtime on Local Host**: Docker files (`compose.yaml`, `backend/Dockerfile`, `frontend/Dockerfile`) are provided and YAML-validated, but Docker Engine is not installed on the local verification host, so live container builds remain unverified locally.
 - **No Authentication**: IndicLens is an unauthenticated MVP workspace; public-internet deployments should add TLS termination, edge rate limiting, and access controls if handling sensitive documents.
 - **Local OCR Language Coverage**: Only languages whose `.traineddata` files are installed locally in Tesseract (`eng`, `hin`, `tam` in the verified environment) can run local OCR.
-- **Tamil OCR Recognition Errors**: While safe Unicode normalization removes trailing `U+200C` artifacts, genuine character misrecognitions (e.g., `டிஜிட்டல்` → `மூஜிட்டல்`) can still occur and must be corrected in the editable text panel.
+- **Tamil & Cross-Platform OCR Recognition Variance**: While safe Unicode normalization removes trailing `U+200C` artifacts and 1.5x short-height upscaling improves clean synthetic Tamil sample recognition on Windows Tesseract `v5.5.3`, character misrecognitions (e.g., `டிஜிட்டல்` → `மூஜிட்டல்` or differences across Linux `tesseract-ocr` versions/traineddata) can still occur and must be reviewed in the editable text panel.
 - **Scope**: Single-image upload (`JPG`, `JPEG`, `PNG`, max 10 MB); PDF processing, user accounts, and persistent history are not included in this MVP.

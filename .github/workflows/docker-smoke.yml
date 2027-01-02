@@ -23,7 +23,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Validate Docker Compose configuration
         run: docker compose --profile proxy config --quiet
@@ -57,22 +57,54 @@ jobs:
 
       - name: Verify backend is not published on host ports and has Tesseract packs
         run: |
-          set -e
-          published="$(docker compose port backend 8000 2>/dev/null || true)"
-          if [ -n "$published" ]; then
-            echo "ERROR: backend port 8000 unexpectedly published to host: $published"
-            exit 1
-          fi
-          langs="$(docker compose exec -T backend tesseract --list-langs)"
-          echo "$langs"
-          for pack in eng hin tam; do
-            echo "$langs" | grep -qx "$pack"
-          done
+          python3 - <<'PY'
+          import json, subprocess, sys
+
+          ps_out = subprocess.check_output(["docker", "compose", "ps", "--format", "json"], text=True)
+          for line in ps_out.strip().splitlines():
+              if not line.strip():
+                  continue
+              svc = json.loads(line)
+              if svc.get("Service") == "backend":
+                  pubs = [p for p in (svc.get("Publishers") or []) if p.get("PublishedPort")]
+                  assert not pubs, f"backend unexpectedly published ports: {pubs}"
+
+          langs_cli = subprocess.check_output(
+              ["docker", "compose", "exec", "-T", "backend", "tesseract", "--list-langs"],
+              stderr=subprocess.STDOUT,
+              text=True,
+          ).replace("\r", "")
+          print("CLI tesseract --list-langs:\n" + langs_cli)
+          cli_set = {ln.strip() for ln in langs_cli.splitlines() if ln.strip() and not ln.lower().startswith("list of")}
+
+          runtime_json = subprocess.check_output(
+              [
+                  "docker", "compose", "exec", "-T", "backend", "python", "-c",
+                  "from app.services.ocr_service import get_tesseract_runtime_status; print(get_tesseract_runtime_status().model_dump_json())",
+              ],
+              text=True,
+          )
+          runtime = json.loads(runtime_json)
+          assert runtime["tesseract_installed"] is True
+          installed = set(runtime["installed_tesseract_langs"])
+          assert {"eng", "hin", "tam"}.issubset(installed), f"Missing packs in runtime: {installed}"
+          assert {"eng", "hin", "tam"}.issubset(cli_set), f"Missing packs in CLI: {cli_set}"
+          print("Verified internal-only backend and Tesseract packs:", sorted(installed))
+          PY
 
       - name: Verify frontend, same-origin API proxy, OCR, mock translation, 413, and 404
         run: |
           python3 - <<'PY'
-          import json, pathlib, subprocess, urllib.error, urllib.request
+          import json, pathlib, subprocess, unicodedata, urllib.error, urllib.request
+
+          def lev(a, b):
+              dp = list(range(len(b) + 1))
+              for i, ca in enumerate(a, 1):
+                  ndp = [i]
+                  for j, cb in enumerate(b, 1):
+                      ndp.append(min(dp[j] + 1, ndp[j - 1] + 1, dp[j - 1] + (0 if ca == cb else 1)))
+                  dp = ndp
+              return dp[-1]
 
           def get(url):
               req = urllib.request.Request(url, method="GET")
@@ -99,12 +131,13 @@ jobs:
           assert langs["bhashini_mode"] == "mock"
           assert langs["bhashini_ocr_live_operational"] is False
 
-          # 3. Real English, Hindi, Tamil OCR through frontend proxy
-          for lang, fname, expected in [
-              ("en", "sample_notice_en.png", "MUNICIPAL TRANSPORT NOTICE"),
-              ("hi", "sample_notice_hi.png", "परिवहन"),
-              ("ta", "sample_notice_ta.png", "நகராட்சி"),
-          ]:
+          # 3. Real English, Hindi, Tamil OCR through frontend proxy (script, numerics, CER/WER)
+          cases = [
+              ("en", "sample_notice_en.png", "MUNICIPAL TRANSPORT NOTICE\nRoute 42 Express will depart at 08:30 AM.\nCarry exact change or digital pass.", lambda c: "A" <= c <= "Z" or "a" <= c <= "z", 50, 0.05, 0.10),
+              ("hi", "sample_notice_hi.png", "नगर परिवहन सूचना\nरूट 42 एक्सप्रेस बस सुबह 08:30 बजे रवाना होगी।\nकृपया सही किराया या डिजिटल पास साथ रखें।", lambda c: "\u0900" <= c <= "\u097f", 50, 0.08, 0.15),
+              ("ta", "sample_notice_ta.png", "நகராட்சி போக்குவரத்து அறிவிப்பு\nவழித்தடம் 42 விரைவுப் பேருந்து காலை 08:30 மணிக்கு புறப்படும்.\nசரியான கட்டணம் அல்லது டிஜிட்டல் பயண அட்டையை கொண்டு\nவாருங்கள்.", lambda c: "\u0b80" <= c <= "\u0bff", 80, 0.10, 0.20),
+          ]
+          for lang, fname, gt, pred, min_chars, max_cer, max_wer in cases:
               out = subprocess.check_output(
                   [
                       "curl", "-sfS", "-X", "POST",
@@ -115,9 +148,17 @@ jobs:
                   text=True,
               )
               parsed = json.loads(out)
-              assert expected in parsed["extracted_text"], (lang, parsed)
-              assert "\u200c" not in parsed["extracted_text"]
-              print(f"OCR {lang} OK ({parsed['character_count']} chars)")
+              text = parsed["extracted_text"]
+              assert parsed["source_language"] == lang
+              assert text.strip() and "\u200c" not in text
+              assert sum(1 for c in text if pred(c)) >= min_chars
+              assert "42" in text and "08:30" in text
+              p_norm = unicodedata.normalize("NFC", " ".join(text.split()))
+              g_norm = unicodedata.normalize("NFC", " ".join(gt.split()))
+              cer = lev(p_norm, g_norm) / max(1, len(g_norm))
+              wer = lev(p_norm.split(), g_norm.split()) / max(1, len(g_norm.split()))
+              assert cer <= max_cer and wer <= max_wer, (lang, cer, wer, text)
+              print(f"OCR {lang} OK (chars={parsed['character_count']}, CER={cer:.4f}, WER={wer:.4f})")
 
           # 4. Mock translation with explicit simulated metadata
           t_req = urllib.request.Request(

@@ -250,6 +250,13 @@ def preprocess_image_for_ocr(image: Image.Image) -> Image.Image:
     if width < 1000 and height < 1000:
         scale = 2
         enhanced = enhanced.resize((width * scale, height * scale), Image.Resampling.LANCZOS)
+    elif min(width, height) < 500 and max(width, height) < 2500:
+        # Wide, short-height notice banners (e.g., 1460x360) also have small line height;
+        # a mild 1.5x upscale improves Indic character separation without over-smoothing.
+        enhanced = enhanced.resize(
+            (int(round(width * 1.5)), int(round(height * 1.5))),
+            Image.Resampling.LANCZOS,
+        )
 
     return enhanced
 
