@@ -1,5 +1,10 @@
 """OCR API endpoints."""
 
+import asyncio
+import functools
+from typing import Tuple
+from weakref import WeakKeyDictionary
+
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 
 from app.core.config import get_settings
@@ -9,6 +14,20 @@ from app.services.ocr_service import OCRError, extract_text_local
 router = APIRouter(prefix="/api/ocr", tags=["OCR"])
 
 UPLOAD_READ_CHUNK_BYTES = 64 * 1024  # 64 KB
+_OCR_SEMAPHORES: WeakKeyDictionary[asyncio.AbstractEventLoop, Tuple[int, asyncio.Semaphore]] = (
+    WeakKeyDictionary()
+)
+
+
+def _get_ocr_semaphore(max_concurrency: int) -> asyncio.Semaphore:
+    """Return a per-event-loop semaphore enforcing OCR worker concurrency."""
+    loop = asyncio.get_running_loop()
+    entry = _OCR_SEMAPHORES.get(loop)
+    if entry is None or entry[0] != max_concurrency:
+        semaphore = asyncio.Semaphore(max_concurrency)
+        _OCR_SEMAPHORES[loop] = (max_concurrency, semaphore)
+        return semaphore
+    return entry[1]
 
 
 async def read_upload_bounded(
@@ -46,20 +65,57 @@ async def extract_ocr_text(
 ) -> OCRResponse:
     """Extract text from an uploaded image using local Tesseract OCR."""
     settings = get_settings()
+    semaphore = _get_ocr_semaphore(settings.ocr_max_concurrency)
+    acquired = False
+    slot_handed_off = False
 
     try:
         file_bytes = await read_upload_bounded(file, settings.max_upload_size_bytes)
-        return extract_text_local(
-            file_bytes=file_bytes,
-            filename=file.filename,
-            content_type=file.content_type,
-            source_language=source_language,
-            settings=settings,
+        try:
+            await asyncio.wait_for(
+                semaphore.acquire(),
+                timeout=settings.ocr_queue_timeout_seconds,
+            )
+            acquired = True
+        except asyncio.TimeoutError as exc:
+            raise HTTPException(
+                status_code=503,
+                detail={
+                    "message": "OCR processing capacity is currently busy. Please retry shortly.",
+                    "detail": "Maximum concurrent OCR jobs reached.",
+                },
+                headers={"Retry-After": "5"},
+            ) from exc
+
+        loop = asyncio.get_running_loop()
+        executor_future = loop.run_in_executor(
+            None,
+            functools.partial(
+                extract_text_local,
+                file_bytes=file_bytes,
+                filename=file.filename,
+                content_type=file.content_type,
+                source_language=source_language,
+                settings=settings,
+            ),
         )
+
+        # Keep semaphore slot held until the background worker thread actually finishes,
+        # even if the HTTP client disconnects or cancels the awaiting coroutine.
+        def _on_ocr_done(fut: asyncio.Future[OCRResponse]) -> None:
+            if not fut.cancelled():
+                _ = fut.exception()
+            semaphore.release()
+
+        executor_future.add_done_callback(_on_ocr_done)
+        slot_handed_off = True
+        return await asyncio.shield(executor_future)
     except OCRError as exc:
         detail_payload = {"message": exc.message}
         if exc.detail:
             detail_payload["detail"] = exc.detail
         raise HTTPException(status_code=exc.status_code, detail=detail_payload) from exc
     finally:
+        if acquired and not slot_handed_off:
+            semaphore.release()
         await file.close()

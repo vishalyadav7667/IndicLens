@@ -89,7 +89,7 @@ export function OCRResult({
             size="sm"
             onClick={handleCopy}
             disabled={!text.trim()}
-            aria-label="Copy original extracted text"
+            aria-label={copied ? "Copied original extracted text" : "Copy original extracted text"}
           >
             {copied ? (
               <>

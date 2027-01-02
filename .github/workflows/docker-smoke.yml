@@ -1,0 +1,181 @@
+name: IndicLens Docker Smoke Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docker-smoke-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  docker-smoke:
+    name: Docker Compose Build & Runtime Smoke Test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      BHASHINI_MODE: mock
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate Docker Compose configuration
+        run: docker compose --profile proxy config --quiet
+
+      - name: Build backend and frontend container images
+        run: docker compose build
+
+      - name: Start backend and frontend services (mock mode)
+        run: docker compose up -d
+
+      - name: Wait for container health checks
+        run: |
+          python3 - <<'PY'
+          import json, subprocess, sys, time
+
+          deadline = time.time() + 120
+          while time.time() < deadline:
+              out = subprocess.check_output(
+                  ["docker", "compose", "ps", "--format", "json"],
+                  text=True,
+              )
+              rows = [json.loads(line) for line in out.strip().splitlines() if line.strip()]
+              statuses = {r.get("Service"): r.get("Health") for r in rows}
+              print("Health:", statuses)
+              if statuses.get("backend") == "healthy" and statuses.get("frontend") == "healthy":
+                  sys.exit(0)
+              time.sleep(3)
+          print("Timed out waiting for healthy containers")
+          sys.exit(1)
+          PY
+
+      - name: Verify backend is not published on host ports and has Tesseract packs
+        run: |
+          set -e
+          published="$(docker compose port backend 8000 2>/dev/null || true)"
+          if [ -n "$published" ]; then
+            echo "ERROR: backend port 8000 unexpectedly published to host: $published"
+            exit 1
+          fi
+          langs="$(docker compose exec -T backend tesseract --list-langs)"
+          echo "$langs"
+          for pack in eng hin tam; do
+            echo "$langs" | grep -qx "$pack"
+          done
+
+      - name: Verify frontend, same-origin API proxy, OCR, mock translation, 413, and 404
+        run: |
+          python3 - <<'PY'
+          import json, pathlib, subprocess, urllib.error, urllib.request
+
+          def get(url):
+              req = urllib.request.Request(url, method="GET")
+              with urllib.request.urlopen(req, timeout=15) as resp:
+                  return resp.status, dict(resp.headers), resp.read().decode("utf-8")
+
+          # 1. Frontend page
+          status, hdrs, html = get("http://127.0.0.1:3000/")
+          assert status == 200, status
+          assert "IndicLens" in html
+          assert hdrs.get("x-frame-options", hdrs.get("X-Frame-Options")) == "DENY"
+
+          # 2. Proxy /api/health & /api/languages
+          status, hdrs, body = get("http://127.0.0.1:3000/api/health")
+          assert status == 200
+          health = json.loads(body)
+          assert health["tesseract_installed"] is True
+          assert health["bhashini_mode"] == "mock"
+          assert hdrs.get("cache-control", hdrs.get("Cache-Control")) == "no-store"
+
+          status, _, langs_raw = get("http://127.0.0.1:3000/api/languages")
+          assert status == 200
+          langs = json.loads(langs_raw)
+          assert langs["bhashini_mode"] == "mock"
+          assert langs["bhashini_ocr_live_operational"] is False
+
+          # 3. Real English, Hindi, Tamil OCR through frontend proxy
+          for lang, fname, expected in [
+              ("en", "sample_notice_en.png", "MUNICIPAL TRANSPORT NOTICE"),
+              ("hi", "sample_notice_hi.png", "परिवहन"),
+              ("ta", "sample_notice_ta.png", "நகராட்சி"),
+          ]:
+              out = subprocess.check_output(
+                  [
+                      "curl", "-sfS", "-X", "POST",
+                      "http://127.0.0.1:3000/api/ocr/extract",
+                      "-F", f"file=@sample_images/{fname};type=image/png",
+                      "-F", f"source_language={lang}",
+                  ],
+                  text=True,
+              )
+              parsed = json.loads(out)
+              assert expected in parsed["extracted_text"], (lang, parsed)
+              assert "\u200c" not in parsed["extracted_text"]
+              print(f"OCR {lang} OK ({parsed['character_count']} chars)")
+
+          # 4. Mock translation with explicit simulated metadata
+          t_req = urllib.request.Request(
+              "http://127.0.0.1:3000/api/translate",
+              data=json.dumps({"text": "Hello", "source_language": "en", "target_language": "hi"}).encode(),
+              headers={"Content-Type": "application/json"},
+              method="POST",
+          )
+          with urllib.request.urlopen(t_req, timeout=15) as resp:
+              t_body = json.loads(resp.read().decode())
+              assert resp.status == 200
+              assert t_body["is_simulated"] is True
+              assert "DEMO / SIMULATED" in t_body["translated_text"]
+
+          # 5. Unknown API route rejected with 404
+          try:
+              urllib.request.urlopen("http://127.0.0.1:3000/api/unknown-route", timeout=10)
+              raise AssertionError("Expected HTTP 404")
+          except urllib.error.HTTPError as e:
+              assert e.code == 404, e.code
+
+          # 6. Oversized upload rejected with HTTP 413
+          big = pathlib.Path("/tmp/oversized.png")
+          big.write_bytes(b"\x89PNG\r\n\x1a\n" + b"0" * (11 * 1024 * 1024 + 1024))
+          code = subprocess.check_output(
+              [
+                  "curl", "-s", "-o", "/dev/null", "-w", "%{http_code}",
+                  "-X", "POST", "http://127.0.0.1:3000/api/ocr/extract",
+                  "-F", f"file=@{big};type=image/png",
+                  "-F", "source_language=en",
+              ],
+              text=True,
+          ).strip()
+          assert code == "413", f"Expected 413, got {code}"
+          print("Frontend proxy smoke checks passed.")
+          PY
+
+      - name: Verify optional Nginx proxy profile routing and edge limits
+        run: |
+          set -e
+          docker compose --profile proxy up -d nginx
+          for i in $(seq 1 20); do
+            if curl -sf http://127.0.0.1:8080/api/health >/dev/null; then
+              break
+            fi
+            sleep 2
+          done
+          curl -sfI http://127.0.0.1:8080/api/health | grep -qi "Cache-Control: no-store"
+          curl -sfI http://127.0.0.1:8080/api/health | grep -qi "X-Frame-Options: DENY"
+          code="$(curl -s -o /dev/null -w "%{http_code}" -X POST http://127.0.0.1:8080/api/ocr/extract -F "file=@/tmp/oversized.png;type=image/png" -F "source_language=en")"
+          test "$code" = "413"
+
+      - name: Capture sanitized container logs on failure
+        if: failure()
+        run: |
+          docker compose --profile proxy ps
+          docker compose --profile proxy logs --no-color --tail=80
+
+      - name: Tear down test containers
+        if: always()
+        run: docker compose --profile proxy down -v --remove-orphans

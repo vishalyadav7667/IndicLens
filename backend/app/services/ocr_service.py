@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
@@ -14,6 +15,8 @@ from typing import List, Optional, Tuple
 
 import pytesseract
 from PIL import Image, ImageEnhance, ImageOps, UnidentifiedImageError
+
+_TESSERACT_CMD_LOCK = threading.Lock()
 
 from app.core.config import Settings, get_settings
 from app.core.languages import LANGUAGE_BY_CODE
@@ -343,17 +346,35 @@ def extract_text_local(
             ),
         )
 
-    if pytesseract.pytesseract.tesseract_cmd != runtime.tesseract_path:
-        pytesseract.pytesseract.tesseract_cmd = runtime.tesseract_path
+    with _TESSERACT_CMD_LOCK:
+        if pytesseract.pytesseract.tesseract_cmd != runtime.tesseract_path:
+            pytesseract.pytesseract.tesseract_cmd = runtime.tesseract_path
+
     processed = preprocess_image_for_ocr(validated.image)
 
     try:
-        raw_text = pytesseract.image_to_string(processed, lang=lang_meta.tesseract_code)
+        raw_text = pytesseract.image_to_string(
+            processed,
+            lang=lang_meta.tesseract_code,
+            timeout=cfg.ocr_timeout_seconds,
+        )
     except pytesseract.TesseractNotFoundError as exc:
         raise OCRError(
             "Local OCR failed: Tesseract executable could not be executed.",
             status_code=503,
             detail=WINDOWS_INSTALL_INSTRUCTIONS,
+        ) from exc
+    except RuntimeError as exc:
+        if "timeout" in str(exc).lower():
+            raise OCRError(
+                f"Tesseract OCR timed out after {cfg.ocr_timeout_seconds:.0f}s.",
+                status_code=504,
+                detail="Try uploading a smaller or simpler document image.",
+            ) from exc
+        raise OCRError(
+            f"Tesseract OCR failed while processing the image for language '{lang_meta.name}'.",
+            status_code=500,
+            detail=str(exc),
         ) from exc
     except pytesseract.TesseractError as exc:
         raise OCRError(

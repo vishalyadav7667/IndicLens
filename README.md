@@ -32,13 +32,14 @@ IndicLens is a full-stack Indian-language document accessibility application com
 
 IndicLens separates local document OCR from cloud translation across two decoupled services:
 
-1. **Next.js Frontend (`frontend/`)**: Provides the single-workspace UI and communicates exclusively with the FastAPI backend via `frontend/src/lib/api.ts`. No API keys or credentials exist in client code.
+1. **Next.js Frontend (`frontend/`)**: Provides the single-workspace UI and communicates with the FastAPI backend via `frontend/src/lib/api.ts`. In production and Docker builds, requests default to same-origin `/api/*` routed through the Next.js server proxy (`src/app/api/[...path]/route.ts`) to `BACKEND_INTERNAL_URL`. No API keys or credentials exist in client code.
 2. **FastAPI Backend (`backend/`)**:
-   - `app/services/ocr_service.py`: Validates uploaded images in memory, checks Tesseract runtime availability and installed packs, preprocesses images with Pillow, executes local OCR, and applies safe Unicode normalization while preserving `raw_extracted_text`.
+   - `app/core/security.py`: Pure ASGI middleware enforcing pre-multipart request-size limits (`413`), configurable sliding-window rate limits (`429` + `Retry-After`), trusted proxy IP/CIDR resolution, and HTTP security headers.
+   - `app/services/ocr_service.py`: Validates uploaded images in memory, checks Tesseract runtime availability and installed packs, preprocesses images with Pillow, executes bounded-concurrency/timeout local OCR, and applies safe Unicode normalization while preserving `raw_extracted_text`.
    - `app/integrations/bhashini/`: Implements the async Dhruva HTTP client (`client.py`) and configuration validator (`provider.py`) without hardcoding unverified model `serviceId` values.
    - `app/services/translation_service.py`: Dispatches strictly to `MockTranslationProvider` (`BHASHINI_MODE=mock`) or `BhashiniTranslationProvider` (`BHASHINI_MODE=live`).
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for additional pipeline details.
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for pipeline, security, CI, and container deployment details.
 
 ---
 
@@ -46,6 +47,10 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for additional pipeline details
 
 ```text
 IndicLens/
+  .github/
+    workflows/
+      ci.yml
+      docker-smoke.yml
   backend/
     app/
       api/
@@ -54,6 +59,7 @@ IndicLens/
       core/
         config.py
         languages.py
+        security.py
       integrations/
         bhashini/
           client.py
@@ -65,8 +71,13 @@ IndicLens/
       models.py
     tests/
       test_api.py
+    .dockerignore
     .env.example
+    Dockerfile
+    requirements.lock
     requirements.txt
+  deploy/
+    nginx.conf
   docs/
     screenshots/
       desktop-workspace.png
@@ -75,9 +86,13 @@ IndicLens/
       mock-translation.png
       tamil-ocr.png
     ARCHITECTURE.md
+    DEPLOYMENT.md
   frontend/
     src/
       app/
+        api/
+          [...path]/
+            route.ts
         globals.css
         layout.tsx
         page.tsx
@@ -99,14 +114,20 @@ IndicLens/
         utils.ts
       types/
         index.ts
+    .dockerignore
     .env.example
+    Dockerfile
     package.json
   sample_images/
     sample_clinic_slip_en.jpg
     sample_notice_en.png
     sample_notice_hi.png
     sample_notice_ta.png
+  scripts/
+    browser_regression.mjs
   .gitignore
+  compose.yaml
+  LICENSE
   README.md
 ```
 
@@ -253,12 +274,30 @@ Run all automated backend tests (from `backend/`):
 .\.venv\Scripts\python.exe -m pytest tests -v
 ```
 
-Run frontend lint and production build (from `frontend/`):
+Run frontend lint, typecheck, and production build (from `frontend/`):
 
 ```powershell
 npm run lint
+npx tsc --noEmit
 npm run build
 ```
+
+Run reproducible headless browser & accessibility checks (requires pinned `playwright-core@1.66.1` and `axe-core@4.14.1` installed in a temporary folder so `frontend/package.json` stays minimal):
+
+```powershell
+npm --prefix "$env:TEMP\indic_e2e_tools" install --no-save playwright-core@1.66.1 axe-core@4.14.1
+$env:NODE_PATH="$env:TEMP\indic_e2e_tools\node_modules"; node scripts/browser_regression.mjs
+```
+
+### Container Deployment (Docker Compose)
+
+```bash
+docker compose up --build -d
+# Or with Nginx reverse proxy on port 8080:
+docker compose --profile proxy up --build -d
+```
+
+See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for full CI, container, API routing, rate limiting, dependency audit, and production security checklist details.
 
 ---
 
@@ -266,7 +305,9 @@ npm run build
 
 - **Simulated Translation Only**: `BHASHINI_MODE` defaults to `mock`; live translation cannot run until BHASHINI developer credentials and service IDs are configured.
 - **BHASHINI OCR Not Routed Yet**: The BHASHINI OCR adapter (`BhashiniProvider.extract_ocr`) is implemented in code for future use, but `/api/ocr/extract` currently uses local Tesseract OCR only.
-- **Request-Level Limits**: `POST /api/ocr/extract` reads uploaded files in bounded 64 KB chunks and rejects payloads above `MAX_UPLOAD_SIZE_MB` with HTTP `413`; in production deployments, configure reverse-proxy body limits (e.g., Nginx `client_max_body_size`) and rate limiting ahead of FastAPI/Starlette multipart parsing.
+- **Request Limits & Process-Local Rate Limiting**: `RequestSizeLimitMiddleware` rejects oversized requests with HTTP `413` before multipart buffering, and `SlidingWindowRateLimiter` enforces configurable process-local rate limits (`429` + `Retry-After`). Multi-worker/multi-replica deployments still require edge/reverse-proxy body limits (`deploy/nginx.conf`) and shared rate limiting.
+- **Unverified Container Runtime on Local Host**: Docker files (`compose.yaml`, `backend/Dockerfile`, `frontend/Dockerfile`) are provided and YAML-validated, but Docker Engine is not installed on the local verification host, so live container builds remain unverified locally.
+- **No Authentication**: IndicLens is an unauthenticated MVP workspace; public-internet deployments should add TLS termination, edge rate limiting, and access controls if handling sensitive documents.
 - **Local OCR Language Coverage**: Only languages whose `.traineddata` files are installed locally in Tesseract (`eng`, `hin`, `tam` in the verified environment) can run local OCR.
 - **Tamil OCR Recognition Errors**: While safe Unicode normalization removes trailing `U+200C` artifacts, genuine character misrecognitions (e.g., `டிஜிட்டல்` → `மூஜிட்டல்`) can still occur and must be corrected in the editable text panel.
 - **Scope**: Single-image upload (`JPG`, `JPEG`, `PNG`, max 10 MB); PDF processing, user accounts, and persistent history are not included in this MVP.

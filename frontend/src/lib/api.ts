@@ -9,7 +9,19 @@ import type {
 } from "@/types";
 
 const API_BASE_URL =
-  process.env.NEXT_PUBLIC_API_BASE_URL?.replace(/\/+$/, "") || "http://127.0.0.1:8000";
+  process.env.NEXT_PUBLIC_API_BASE_URL?.trim().replace(/\/+$/, "") || "";
+
+function buildApiUrl(path: string): string {
+  const normalizedPath = path.startsWith("/") ? path : `/${path}`;
+  return `${API_BASE_URL}${normalizedPath}`;
+}
+
+function getUnreachableBackendMessage(): string {
+  if (API_BASE_URL) {
+    return `Unable to reach the IndicLens backend at ${API_BASE_URL}. Ensure the FastAPI server is running.`;
+  }
+  return "Unable to reach the IndicLens backend via the same-origin /api proxy. Ensure the FastAPI server is running.";
+}
 
 export class ApiClientError extends Error {
   status: number;
@@ -48,7 +60,7 @@ async function parseErrorResponse(response: Response): Promise<ApiClientError> {
 async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   let response: Response;
   try {
-    response = await fetch(`${API_BASE_URL}${path}`, {
+    response = await fetch(buildApiUrl(path), {
       ...init,
       headers: {
         Accept: "application/json",
@@ -59,10 +71,7 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
     if (err instanceof DOMException && err.name === "AbortError") {
       throw err;
     }
-    throw new ApiClientError(
-      `Unable to reach the IndicLens backend at ${API_BASE_URL}. Ensure the FastAPI server is running.`,
-      0
-    );
+    throw new ApiClientError(getUnreachableBackendMessage(), 0);
   }
 
   if (!response.ok) {
@@ -95,7 +104,7 @@ export async function extractTextFromImage(
 
   let response: Response;
   try {
-    response = await fetch(`${API_BASE_URL}/api/ocr/extract`, {
+    response = await fetch(buildApiUrl("/api/ocr/extract"), {
       method: "POST",
       body: formData,
       signal,
@@ -104,10 +113,7 @@ export async function extractTextFromImage(
     if (err instanceof DOMException && err.name === "AbortError") {
       throw err;
     }
-    throw new ApiClientError(
-      `Unable to reach the IndicLens backend at ${API_BASE_URL}. Ensure the FastAPI server is running.`,
-      0
-    );
+    throw new ApiClientError(getUnreachableBackendMessage(), 0);
   }
 
   if (!response.ok) {

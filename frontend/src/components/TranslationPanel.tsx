@@ -118,7 +118,7 @@ export function TranslationPanel({
             size="sm"
             onClick={handleCopy}
             disabled={!translationResult?.translated_text}
-            aria-label="Copy translated text"
+            aria-label={copied ? "Copied translated text" : "Copy translated text"}
           >
             {copied ? (
               <>

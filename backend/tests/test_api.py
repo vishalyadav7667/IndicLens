@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -13,10 +14,18 @@ from PIL import Image, ImageDraw
 
 from app.api.ocr import read_upload_bounded
 from app.core.config import Settings
+from app.core.security import RequestSizeLimitMiddleware, resolve_client_ip
 from app.integrations.bhashini.client import BhashiniClientError
 from app.main import app
 from app.models import LocalOCRRuntimeStatus
 from app.services.ocr_service import WINDOWS_INSTALL_INSTRUCTIONS, normalize_ocr_text
+
+
+@pytest.fixture(autouse=True)
+def _reset_rate_limiter():
+    app.state.rate_limiter.reset()
+    yield
+    app.state.rate_limiter.reset()
 
 
 def _request(method: str, url: str, **kwargs: Any) -> httpx.Response:
@@ -379,3 +388,452 @@ def test_translation_rejects_same_source_and_target_language():
         )
     assert res_live.status_code == 400
     mock_live.assert_not_called()
+
+
+def test_security_headers_present_on_api_responses():
+    res = _request("GET", "/api/health")
+    assert res.status_code == 200
+    assert res.headers.get("x-content-type-options") == "nosniff"
+    assert res.headers.get("x-frame-options") == "DENY"
+    assert res.headers.get("referrer-policy") == "strict-origin-when-cross-origin"
+    assert res.headers.get("cache-control") == "no-store"
+
+
+def test_request_size_middleware_rejects_oversized_content_length_and_streaming():
+    small_settings = Settings(
+        MAX_UPLOAD_SIZE_MB=1,
+        MAX_MULTIPART_OVERHEAD_BYTES=16_384,
+        MAX_JSON_BODY_BYTES=4_096,
+    )
+
+    downstream_bytes = 0
+
+    async def dummy_downstream(scope, receive, send):
+        nonlocal downstream_bytes
+        while True:
+            msg = await receive()
+            if msg["type"] == "http.request":
+                downstream_bytes += len(msg.get("body", b""))
+                if not msg.get("more_body", False):
+                    break
+            elif msg["type"] == "http.disconnect":
+                break
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"{}", "more_body": False})
+
+    mw = RequestSizeLimitMiddleware(dummy_downstream, settings_provider=lambda: small_settings)
+
+    async def run_asgi_request(path: str, headers: list[tuple[bytes, bytes]], chunks: list[bytes]):
+        sent: list[dict[str, Any]] = []
+        queue = [{"type": "http.request", "body": c, "more_body": i < len(chunks) - 1} for i, c in enumerate(chunks)]
+        if not queue:
+            queue = [{"type": "http.request", "body": b"", "more_body": False}]
+
+        async def receive():
+            return queue.pop(0) if queue else {"type": "http.disconnect"}
+
+        async def send(msg):
+            sent.append(msg)
+
+        scope = {"type": "http", "method": "POST", "path": path, "headers": headers}
+        await mw(scope, receive, send)
+        return sent
+
+    # 1. Explicit oversized Content-Length rejected immediately
+    sent_cl = asyncio.run(
+        run_asgi_request(
+            "/api/translate",
+            [(b"content-length", b"99999")],
+            [b"{}"],
+        )
+    )
+    assert sent_cl[0]["status"] == 413
+
+    # 2. Missing Content-Length streaming body rejected as soon as threshold exceeded
+    oversized_chunks = [b"x" * 2500, b"y" * 2500]
+    sent_stream = asyncio.run(run_asgi_request("/api/translate", [], oversized_chunks))
+    assert sent_stream[0]["status"] == 413
+    assert downstream_bytes <= 4_096
+
+    # 3. Invalid Content-Length rejected with 400
+    sent_bad_cl = asyncio.run(
+        run_asgi_request("/api/translate", [(b"content-length", b"not-a-number")], [b"{}"])
+    )
+    assert sent_bad_cl[0]["status"] == 400
+
+
+def test_app_rejects_oversized_translate_json_before_handler():
+    huge_payload = '{"text":"' + ("a" * 300_000) + '","source_language":"en","target_language":"hi"}'
+    res = _request(
+        "POST",
+        "/api/translate",
+        content=huge_payload.encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+    )
+    assert res.status_code == 413
+    assert "exceeds" in res.json()["detail"]["message"].lower()
+
+
+def test_rate_limit_middleware_returns_429_with_retry_after():
+    from app.core.security import RateLimitMiddleware
+
+    tight_settings = Settings(
+        RATE_LIMIT_ENABLED=True,
+        RATE_LIMIT_WINDOW_SECONDS=60,
+        RATE_LIMIT_TRANSLATE_REQUESTS=2,
+    )
+
+    calls = 0
+
+    async def ok_app(scope, receive, send):
+        nonlocal calls
+        calls += 1
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"{}", "more_body": False})
+
+    rl = RateLimitMiddleware(ok_app, settings_provider=lambda: tight_settings)
+
+    async def invoke():
+        sent: list[dict[str, Any]] = []
+
+        async def receive():
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        async def send(msg):
+            sent.append(msg)
+
+        await rl(
+            {
+                "type": "http",
+                "method": "POST",
+                "path": "/api/translate",
+                "headers": [],
+                "client": ("203.0.113.10", 12345),
+            },
+            receive,
+            send,
+        )
+        return sent
+
+    r1 = asyncio.run(invoke())
+    r2 = asyncio.run(invoke())
+    r3 = asyncio.run(invoke())
+    assert r1[0]["status"] == 200
+    assert r2[0]["status"] == 200
+    assert r3[0]["status"] == 429
+    header_map = dict(r3[0]["headers"])
+    assert int(header_map[b"retry-after"]) >= 1
+    assert header_map[b"x-ratelimit-remaining"] == b"0"
+    assert calls == 2
+
+
+def test_resolve_client_ip_ignores_untrusted_forwarded_headers():
+    untrusted_cfg = Settings(TRUST_PROXY_HEADERS=False, TRUSTED_PROXY_IPS="")
+    assert (
+        resolve_client_ip([(b"x-forwarded-for", b"1.2.3.4")], "198.51.100.5", untrusted_cfg)
+        == "198.51.100.5"
+    )
+
+    partial_cfg = Settings(TRUST_PROXY_HEADERS=True, TRUSTED_PROXY_IPS="127.0.0.1")
+    # Spoofed peer not in TRUSTED_PROXY_IPS -> still ignores X-Forwarded-For
+    assert (
+        resolve_client_ip([(b"x-forwarded-for", b"1.2.3.4")], "198.51.100.5", partial_cfg)
+        == "198.51.100.5"
+    )
+    # Trusted proxy peer -> extracts real client IP skipping trusted proxies right-to-left
+    assert (
+        resolve_client_ip(
+            [(b"x-forwarded-for", b"203.0.113.9, 127.0.0.1")],
+            "127.0.0.1",
+            partial_cfg,
+        )
+        == "203.0.113.9"
+    )
+
+    cidr_cfg = Settings(TRUST_PROXY_HEADERS=True, TRUSTED_PROXY_IPS="172.16.0.0/12")
+    assert (
+        resolve_client_ip(
+            [(b"x-forwarded-for", b"198.51.100.77, 172.18.0.4")],
+            "172.18.0.5",
+            cidr_cfg,
+        )
+        == "198.51.100.77"
+    )
+
+
+def test_ocr_sample_notices_english_hindi_tamil():
+    from app.core.config import get_settings
+    from app.services.ocr_service import get_tesseract_runtime_status
+
+    runtime = get_tesseract_runtime_status(get_settings())
+    if not runtime.tesseract_installed:
+        pytest.skip("Tesseract OCR not installed")
+
+    repo_root = Path(__file__).resolve().parents[2]
+    cases = [
+        ("en", "eng", "sample_notice_en.png", "MUNICIPAL TRANSPORT NOTICE"),
+        ("hi", "hin", "sample_notice_hi.png", "परिवहन"),
+        ("ta", "tam", "sample_notice_ta.png", "நகராட்சி"),
+    ]
+    for code, tess_code, filename, expected in cases:
+        if tess_code not in runtime.installed_tesseract_langs:
+            pytest.skip(f"Language pack '{tess_code}' not installed")
+        sample_path = repo_root / "sample_images" / filename
+        if not sample_path.is_file():
+            pytest.skip(f"Sample image missing: {sample_path}")
+        res = _request(
+            "POST",
+            "/api/ocr/extract",
+            files={"file": (filename, sample_path.read_bytes(), "image/png")},
+            data={"source_language": code},
+        )
+        assert res.status_code == 200
+        body = res.json()
+        assert expected in body["extracted_text"]
+        assert "\u200c" not in body["extracted_text"]
+
+
+def test_ocr_timeout_and_concurrency_controls():
+    img_bytes = _make_image_bytes("PNG")
+    timeout_settings = Settings(OCR_TIMEOUT_SECONDS=1.0, TESSERACT_CMD="")
+    mock_runtime = LocalOCRRuntimeStatus(
+        tesseract_installed=True,
+        tesseract_path="tesseract",
+        tesseract_version="5.5.3",
+        installed_tesseract_langs=["eng"],
+        windows_install_instructions=WINDOWS_INSTALL_INSTRUCTIONS,
+        indic_tessdata_instructions="install",
+    )
+
+    with (
+        patch("app.api.ocr.get_settings", return_value=timeout_settings),
+        patch("app.services.ocr_service.get_tesseract_runtime_status", return_value=mock_runtime),
+        patch("app.services.ocr_service.pytesseract.image_to_string", side_effect=RuntimeError("Tesseract process timeout")),
+    ):
+        res_timeout = _request(
+            "POST",
+            "/api/ocr/extract",
+            files={"file": ("doc.png", img_bytes, "image/png")},
+            data={"source_language": "en"},
+        )
+    assert res_timeout.status_code == 504
+    assert "timed out" in res_timeout.json()["detail"]["message"].lower()
+
+    busy_settings = Settings(OCR_MAX_CONCURRENCY=1, OCR_QUEUE_TIMEOUT_SECONDS=0.1)
+
+    async def run_busy_concurrency():
+        from app.api.ocr import _get_ocr_semaphore
+
+        sem = _get_ocr_semaphore(1)
+        await sem.acquire()
+        try:
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                with patch("app.api.ocr.get_settings", return_value=busy_settings):
+                    return await client.post(
+                        "/api/ocr/extract",
+                        files={"file": ("doc.png", img_bytes, "image/png")},
+                        data={"source_language": "en"},
+                    )
+        finally:
+            sem.release()
+
+    res_busy = asyncio.run(run_busy_concurrency())
+    assert res_busy.status_code == 503
+    assert res_busy.headers.get("retry-after") == "5"
+
+
+def test_full_app_multipart_streaming_and_misleading_content_length_return_413_then_recovers():
+    async def streaming_chunks():
+        boundary = b"----IndicLensTestBoundary"
+        yield (
+            b"--"
+            + boundary
+            + b'\r\nContent-Disposition: form-data; name="source_language"\r\n\r\nen\r\n--'
+            + boundary
+            + b'\r\nContent-Disposition: form-data; name="file"; filename="stream.png"\r\nContent-Type: image/png\r\n\r\n'
+            + b"\x89PNG\r\n\x1a\n"
+        )
+        chunk = b"A" * (512 * 1024)
+        for _ in range(22):  # 11 MB > 10 MB + 256 KB
+            yield chunk
+        yield b"\r\n--" + boundary + b"--\r\n"
+
+    async def run_streaming_and_recovery():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            res_stream = await client.post(
+                "/api/ocr/extract",
+                content=streaming_chunks(),
+                headers={"Content-Type": "multipart/form-data; boundary=----IndicLensTestBoundary"},
+            )
+            assert res_stream.status_code == 413
+
+            # Verify valid request still succeeds immediately after 413
+            valid_res = await client.post(
+                "/api/ocr/extract",
+                files={"file": ("doc.png", _make_image_bytes("PNG"), "image/png")},
+                data={"source_language": "en"},
+            )
+            assert valid_res.status_code in (200, 503)
+
+    asyncio.run(run_streaming_and_recovery())
+
+    # Misleading small Content-Length header in ASGI scope with valid multipart prefix and oversized streamed body
+    async def run_misleading_content_length():
+        sent: list[dict[str, Any]] = []
+        boundary = b"----x"
+        prefix = (
+            b"--"
+            + boundary
+            + b'\r\nContent-Disposition: form-data; name="source_language"\r\n\r\nen\r\n--'
+            + boundary
+            + b'\r\nContent-Disposition: form-data; name="file"; filename="stream.png"\r\nContent-Type: image/png\r\n\r\n'
+            + b"\x89PNG\r\n\x1a\n"
+        )
+        body_chunks = [prefix] + [b"B" * (1024 * 1024) for _ in range(11)]  # > 10 MB + 256 KB
+        messages = [
+            {"type": "http.request", "body": c, "more_body": i < len(body_chunks) - 1}
+            for i, c in enumerate(body_chunks)
+        ]
+
+        async def receive():
+            return messages.pop(0) if messages else {"type": "http.disconnect"}
+
+        async def send(msg):
+            sent.append(msg)
+
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": "POST",
+            "scheme": "http",
+            "path": "/api/ocr/extract",
+            "raw_path": b"/api/ocr/extract",
+            "query_string": b"",
+            "headers": [
+                (b"host", b"test"),
+                (b"content-type", b"multipart/form-data; boundary=----x"),
+                (b"content-length", b"128"),
+            ],
+            "client": ("127.0.0.1", 50000),
+            "server": ("test", 80),
+        }
+        await app(scope, receive, send)
+        return sent
+
+    sent_misleading = asyncio.run(run_misleading_content_length())
+    assert sent_misleading[0]["status"] == 413
+
+
+def test_rate_limiter_strict_bucket_cap_and_eviction_boundary():
+    from app.core.security import SlidingWindowRateLimiter
+
+    capped = SlidingWindowRateLimiter(max_buckets=5)
+    for idx in range(10):
+        allowed, _, _ = capped.check(f"198.51.100.{idx}", "ocr", limit=2, window_seconds=60, now=100.0)
+        assert allowed is True
+        assert len(capped._buckets) <= 5
+
+    # Regression check for call #256 boundary (new bucket must NOT be evicted on creation)
+    limiter = SlidingWindowRateLimiter(max_buckets=4096)
+    for idx in range(255):
+        allowed, _, _ = limiter.check(f"192.0.2.{idx % 200}", "general", limit=10, window_seconds=60, now=200.0)
+        assert allowed is True
+    allowed_first, _, _ = limiter.check("203.0.113.250", "ocr", limit=1, window_seconds=60, now=200.0)
+    allowed_second, _, _ = limiter.check("203.0.113.250", "ocr", limit=1, window_seconds=60, now=201.0)
+    assert allowed_first is True
+    assert allowed_second is False
+
+
+def test_ocr_cancellation_does_not_release_semaphore_prematurely():
+    import threading
+    from app.models import OCRResponse
+
+    started_evt = threading.Event()
+    release_evt = threading.Event()
+    concurrency_settings = Settings(OCR_MAX_CONCURRENCY=1, OCR_QUEUE_TIMEOUT_SECONDS=0.1)
+
+    def blocking_ocr(**kwargs):
+        started_evt.set()
+        release_evt.wait(timeout=5.0)
+        return OCRResponse(
+            status="success",
+            extracted_text="ok",
+            raw_extracted_text="ok",
+            normalization_applied=False,
+            provider="Tesseract OCR (Local)",
+            mode="local",
+            source_language="en",
+            language_name="English",
+            tesseract_lang="eng",
+            character_count=2,
+            image_width=100,
+            image_height=100,
+        )
+
+    img_bytes = _make_image_bytes("PNG")
+
+    async def scenario():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            with (
+                patch("app.api.ocr.get_settings", return_value=concurrency_settings),
+                patch("app.api.ocr.extract_text_local", side_effect=blocking_ocr),
+            ):
+                task1 = asyncio.create_task(
+                    client.post(
+                        "/api/ocr/extract",
+                        files={"file": ("doc1.png", img_bytes, "image/png")},
+                        data={"source_language": "en"},
+                    )
+                )
+                while not started_evt.is_set():
+                    await asyncio.sleep(0.01)
+
+                # Cancel client request while worker thread is still blocked
+                task1.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task1
+
+                # Slot MUST still be occupied while worker thread runs
+                res_while_busy = await client.post(
+                    "/api/ocr/extract",
+                    files={"file": ("doc2.png", img_bytes, "image/png")},
+                    data={"source_language": "en"},
+                )
+                assert res_while_busy.status_code == 503
+
+                # Let worker thread complete and verify slot releases cleanly
+                release_evt.set()
+                await asyncio.sleep(0.05)
+                res_after_release = await client.post(
+                    "/api/ocr/extract",
+                    files={"file": ("doc3.png", img_bytes, "image/png")},
+                    data={"source_language": "en"},
+                )
+                assert res_after_release.status_code == 200
+
+    asyncio.run(scenario())
+
+
+def test_production_settings_fail_fast_on_unsafe_cors_or_proxy_trust():
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        Settings(APP_ENV="production", CORS_ORIGINS="*")
+
+    with pytest.raises(ValidationError):
+        Settings(APP_ENV="production", TRUST_PROXY_HEADERS=True, TRUSTED_PROXY_IPS="")
+
+    with pytest.raises(ValidationError):
+        Settings(APP_ENV="production", TRUST_PROXY_HEADERS=True, TRUSTED_PROXY_IPS="0.0.0.0/0")
+
+    safe_prod = Settings(
+        APP_ENV="production",
+        CORS_ORIGINS="https://indiclens.example",
+        TRUST_PROXY_HEADERS=True,
+        TRUSTED_PROXY_IPS="172.18.0.10",
+    )
+    assert safe_prod.api_docs_enabled is False
