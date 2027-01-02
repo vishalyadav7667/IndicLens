@@ -46,7 +46,8 @@ class BhashiniProvider:
             )
         else:
             message = (
-                "BHASHINI live translation is configured and active. "
+                "BHASHINI live translation credentials and serviceId are configured "
+                "(upstream availability is verified per request, not probed by status check). "
                 "Local Tesseract handles OCR until BHASHINI OCR routing is enabled."
             )
 
@@ -61,7 +62,9 @@ class BhashiniProvider:
             translation_service_id_set=translation_service_set,
             ocr_adapter_implemented=True,
             ocr_live_operational=False,
-            translation_live_operational=live_ready,
+            translation_live_configured=live_ready,
+            # Upstream endpoint reachability is not probed at status-check time
+            translation_live_operational=False,
             inference_url=cfg.bhashini_inference_url,
             message=message,
         )

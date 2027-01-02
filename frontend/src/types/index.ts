@@ -49,6 +49,7 @@ export interface BhashiniStatusResponse {
   translation_service_id_set: boolean;
   ocr_adapter_implemented?: boolean;
   ocr_live_operational?: boolean;
+  translation_live_configured?: boolean;
   translation_live_operational?: boolean;
   inference_url: string;
   message: string;

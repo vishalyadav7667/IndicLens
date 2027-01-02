@@ -68,6 +68,12 @@ IndicLens/
     .env.example
     requirements.txt
   docs/
+    screenshots/
+      desktop-workspace.png
+      hindi-ocr.png
+      mobile-workspace.png
+      mock-translation.png
+      tamil-ocr.png
     ARCHITECTURE.md
   frontend/
     src/
@@ -87,6 +93,7 @@ IndicLens/
         OCRResult.tsx
         TranslationPanel.tsx
         UploadPanel.tsx
+        WorkflowSteps.tsx
       lib/
         api.ts
         utils.ts
@@ -204,6 +211,37 @@ Measured against `POST /api/ocr/extract` using Tesseract OCR `v5.5.3` (`eng`, `h
 | English (`en`) | `sample_images/sample_notice_en.png` | `100.00%` → `100.00%` | `100.00%` → `100.00%` | `100.00%` → `100.00%` (`0` edits) | Exact match |
 | Hindi (`hi`) | `sample_images/sample_notice_hi.png` | `100.00%` → `100.00%` | `100.00%` → `100.00%` | `100.00%` → `100.00%` (`0` edits) | Exact match |
 | Tamil (`ta`) | `sample_images/sample_notice_ta.png` | `93.55%` → `97.42%` | `94.84%` → `98.71%` | `68.42%` (`6` edits) → `94.74%` (`1` edit) | Safe Unicode normalization removed 6 trailing `U+200C` (ZWNJ) artifacts; 1 real OCR misrecognition remains (`டிஜிட்டல்` read as `மூஜிட்டல்`) |
+
+---
+
+## Screenshots
+
+All screenshots below were captured using synthetic sample notices from `sample_images/` with local Tesseract OCR and explicit `DEMO / SIMULATED` translation mode.
+
+### Desktop Workspace (`1280×800`)
+Displays the IndicLens header, GitHub link, live capability badges, 5-step workflow strip (`Upload` → `Extract` → `Review` → `Translate` → `Export`), image preview, and OCR/Translation workspace.
+
+![IndicLens Desktop Workspace](docs/screenshots/desktop-workspace.png)
+
+### Mobile Workspace (`390×844`)
+Responsive single-column mobile layout with wrapped status badges, step progression, and accessible touch controls with zero horizontal overflow.
+
+![IndicLens Mobile Workspace](docs/screenshots/mobile-workspace.png)
+
+### Hindi OCR Example (`sample_notice_hi.png`)
+Devanagari text extracted via local Tesseract (`hin`), alongside the same-language translation guard when both source and target languages are set to Hindi.
+
+![IndicLens Hindi OCR](docs/screenshots/hindi-ocr.png)
+
+### Tamil OCR & Raw Output Toggle (`sample_notice_ta.png`)
+Tamil text extracted via local Tesseract (`tam`) showing safe Unicode normalization (`156` normalized characters vs. `162` raw pre-normalization characters with trailing `U+200C` removed).
+
+![IndicLens Tamil OCR](docs/screenshots/tamil-ocr.png)
+
+### Simulated Translation Output (`DEMO / SIMULATED`)
+Explicitly labeled mock translation output (`DEMO / SIMULATED` badge and `IndicLens Demo Simulator (Mock Mode)` provider attribution) before live BHASHINI credentials are configured.
+
+![IndicLens Mock Translation](docs/screenshots/mock-translation.png)
 
 ---
 

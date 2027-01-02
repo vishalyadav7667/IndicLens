@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useRef, useState } from "react";
+import React, { useId, useRef, useState } from "react";
 import { Upload, AlertCircle, FileImage } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
@@ -15,6 +15,8 @@ const ALLOWED_EXTENSIONS = [".jpg", ".jpeg", ".png"];
 
 export function UploadPanel({ onFileSelected, disabled = false }: UploadPanelProps) {
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const inputId = useId();
+  const helperId = useId();
   const [isDragging, setIsDragging] = useState(false);
   const [validationError, setValidationError] = useState<string | null>(null);
 
@@ -72,7 +74,6 @@ export function UploadPanel({ onFileSelected, disabled = false }: UploadPanelPro
   const handleInputChange = (event: React.ChangeEvent<HTMLInputElement>) => {
     const selected = event.target.files?.[0];
     validateAndSelect(selected);
-    // Reset so selecting the same file again still triggers onChange
     event.target.value = "";
   };
 
@@ -82,28 +83,34 @@ export function UploadPanel({ onFileSelected, disabled = false }: UploadPanelPro
         onDrop={handleDrop}
         onDragOver={handleDragOver}
         onDragLeave={handleDragLeave}
-        className={`flex flex-col items-center justify-center rounded-md border-2 border-dashed px-6 py-8 text-center transition-colors ${
+        className={`flex flex-col items-center justify-center rounded-md border-2 border-dashed px-4 py-7 text-center transition-colors sm:px-6 sm:py-8 ${
           isDragging
-            ? "border-blue-500 bg-blue-50/50"
-            : "border-slate-200 bg-slate-50/60 hover:border-slate-300"
-        } ${disabled ? "opacity-60 cursor-not-allowed" : ""}`}
+            ? "border-blue-600 bg-blue-50/70"
+            : "border-slate-300 bg-slate-50/70 hover:border-slate-400"
+        } ${disabled ? "cursor-not-allowed opacity-60" : ""}`}
       >
-        <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-600 shadow-xs">
-          <Upload className="h-5 w-5" />
+        <div
+          className="mb-3 flex h-10 w-10 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-700 shadow-xs"
+          aria-hidden="true"
+        >
+          <Upload className="h-5 w-5" aria-hidden="true" />
         </div>
-        <p className="text-sm font-medium text-slate-800">
+        <p className="text-sm font-medium text-slate-900">
           Drag and drop a document image here
         </p>
-        <p className="mt-1 text-xs text-slate-500">
+        <p id={helperId} className="mt-1 text-xs text-slate-600">
           Accepted formats: JPG, JPEG, PNG &middot; Max size: 10 MB
         </p>
 
         <input
+          id={inputId}
           ref={inputRef}
           type="file"
           accept=".jpg,.jpeg,.png,image/jpeg,image/png"
+          aria-label="Choose document image file"
+          aria-describedby={helperId}
           onChange={handleInputChange}
-          className="hidden"
+          className="sr-only"
           disabled={disabled}
         />
 
@@ -115,7 +122,7 @@ export function UploadPanel({ onFileSelected, disabled = false }: UploadPanelPro
           disabled={disabled}
           onClick={() => inputRef.current?.click()}
         >
-          <FileImage className="h-4 w-4 text-slate-500" />
+          <FileImage className="h-4 w-4 text-slate-600" aria-hidden="true" />
           Browse File
         </Button>
       </div>
@@ -123,10 +130,11 @@ export function UploadPanel({ onFileSelected, disabled = false }: UploadPanelPro
       {validationError && (
         <div
           role="alert"
-          className="flex items-start gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700"
+          aria-live="assertive"
+          className="flex items-start gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800"
         >
-          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-          <span>{validationError}</span>
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+          <span className="break-words">{validationError}</span>
         </div>
       )}
     </div>

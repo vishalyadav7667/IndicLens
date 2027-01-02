@@ -350,7 +350,8 @@ def test_bhashini_ocr_not_reported_operational_even_when_configured():
     assert status_body["ocr_service_id_set"] is True
     assert status_body["ocr_adapter_implemented"] is True
     assert status_body["ocr_live_operational"] is False
-    assert status_body["translation_live_operational"] is True
+    assert status_body["translation_live_configured"] is True
+    assert status_body["translation_live_operational"] is False
 
 
 def test_translation_rejects_same_source_and_target_language():

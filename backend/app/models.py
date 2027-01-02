@@ -89,6 +89,7 @@ class BhashiniStatusResponse(BaseModel):
     translation_service_id_set: bool
     ocr_adapter_implemented: bool = True
     ocr_live_operational: bool = False
+    translation_live_configured: bool = False
     translation_live_operational: bool = False
     inference_url: str
     message: str
