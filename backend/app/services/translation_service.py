@@ -116,7 +116,14 @@ async def translate_text(
             status_code=400,
         )
 
-    if cfg.bhashini_mode == "live":
+    selected_provider = cfg.effective_translation_provider
+    if selected_provider == "bhashini":
+        if len(cleaned_text) > cfg.bhashini_max_text_chars:
+            raise TranslationError(
+                f"Input text ({len(cleaned_text)} characters) exceeds the BHASHINI live gateway limit of "
+                f"{cfg.bhashini_max_text_chars} characters. Split the text into smaller segments.",
+                status_code=413,
+            )
         provider: TranslationProvider = BhashiniTranslationProvider(BhashiniProvider(cfg))
     else:
         provider = MockTranslationProvider()

@@ -5,7 +5,7 @@ from fastapi import APIRouter, HTTPException
 from app.core.config import get_settings
 from app.core.languages import SUPPORTED_LANGUAGE_CATALOG
 from app.integrations.bhashini.client import BhashiniClientError
-from app.integrations.bhashini.provider import BhashiniProvider
+from app.integrations.bhashini.provider import BHASHINI_OCR_LANGUAGES_BY_MODALITY, BhashiniProvider
 from app.models import (
     BhashiniStatusResponse,
     LanguageCapability,
@@ -50,6 +50,8 @@ async def list_languages() -> LanguagesResponse:
     bhashini_status = BhashiniProvider(settings).get_status()
     installed_set = set(runtime.installed_tesseract_langs)
 
+    bhashini_ocr_langs = BHASHINI_OCR_LANGUAGES_BY_MODALITY[settings.bhashini_ocr_modality]
+
     capabilities = [
         LanguageCapability(
             code=lang.code,
@@ -57,11 +59,12 @@ async def list_languages() -> LanguagesResponse:
             native_name=lang.native_name,
             tesseract_code=lang.tesseract_code,
             local_ocr_installed=(lang.tesseract_code in installed_set),
-            # BHASHINI OCR adapter exists in code, but /api/ocr/extract currently routes only to local Tesseract
-            bhashini_live_ocr_configured=False,
+            bhashini_live_ocr_configured=(
+                bhashini_status.ocr_live_configured and lang.code in bhashini_ocr_langs
+            ),
             bhashini_live_ocr_operational=False,
             bhashini_live_translation_configured=bhashini_status.live_ready,
-            demo_translation_available=(settings.bhashini_mode == "mock"),
+            demo_translation_available=(settings.effective_translation_provider == "mock"),
         )
         for lang in SUPPORTED_LANGUAGE_CATALOG
     ]

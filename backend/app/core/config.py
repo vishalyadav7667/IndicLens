@@ -36,7 +36,8 @@ class Settings(BaseSettings):
     max_image_pixels: int = Field(default=25_000_000, alias="MAX_IMAGE_PIXELS", ge=1)
     max_image_dimension: int = Field(default=10_000, alias="MAX_IMAGE_DIMENSION", ge=1)
 
-    # Local Tesseract OCR
+    # Local Tesseract OCR & provider selection
+    ocr_provider: Literal["local", "bhashini"] = Field(default="local", alias="OCR_PROVIDER")
     tesseract_cmd: str = Field(default="", alias="TESSERACT_CMD")
     ocr_timeout_seconds: float = Field(default=30.0, alias="OCR_TIMEOUT_SECONDS", gt=0)
     ocr_max_concurrency: int = Field(default=4, alias="OCR_MAX_CONCURRENCY", ge=1, le=32)
@@ -58,6 +59,14 @@ class Settings(BaseSettings):
 
     # BHASHINI integration
     bhashini_mode: Literal["mock", "live"] = Field(default="mock", alias="BHASHINI_MODE")
+    translation_provider: Literal["auto", "mock", "bhashini"] = Field(
+        default="auto", alias="TRANSLATION_PROVIDER"
+    )
+    bhashini_pipeline_config_url: str = Field(
+        default="https://meity-auth.ulcacontrib.org/ulca/apis/v0/model/getModelsPipeline",
+        alias="BHASHINI_PIPELINE_CONFIG_URL",
+    )
+    bhashini_pipeline_id: str = Field(default="", alias="BHASHINI_PIPELINE_ID")
     bhashini_inference_url: str = Field(
         default="https://dhruva-api.bhashini.gov.in/services/inference/pipeline",
         alias="BHASHINI_INFERENCE_URL",
@@ -66,10 +75,29 @@ class Settings(BaseSettings):
     bhashini_user_id: str = Field(default="", alias="BHASHINI_USER_ID")
     bhashini_ulca_api_key: str = Field(default="", alias="BHASHINI_ULCA_API_KEY")
     bhashini_ocr_service_id: str = Field(default="", alias="BHASHINI_OCR_SERVICE_ID")
+    bhashini_ocr_modality: Literal["printed", "scenic", "handwritten"] = Field(
+        default="printed", alias="BHASHINI_OCR_MODALITY"
+    )
     bhashini_translation_service_id: str = Field(
         default="", alias="BHASHINI_TRANSLATION_SERVICE_ID"
     )
-    bhashini_timeout_seconds: float = Field(default=30.0, alias="BHASHINI_TIMEOUT_SECONDS")
+    bhashini_allowed_hosts_raw: str = Field(
+        default="dhruva-api.bhashini.gov.in,meity-auth.ulcacontrib.org,api.bhashini.gov.in",
+        alias="BHASHINI_ALLOWED_HOSTS",
+    )
+    bhashini_timeout_seconds: float = Field(default=30.0, alias="BHASHINI_TIMEOUT_SECONDS", gt=0)
+    bhashini_discovery_cache_ttl_seconds: int = Field(
+        default=3600, alias="BHASHINI_DISCOVERY_CACHE_TTL_SECONDS", ge=1, le=86400
+    )
+    bhashini_discovery_max_retries: int = Field(
+        default=2, alias="BHASHINI_DISCOVERY_MAX_RETRIES", ge=0, le=5
+    )
+    bhashini_inference_max_retries: int = Field(
+        default=0, alias="BHASHINI_INFERENCE_MAX_RETRIES", ge=0, le=3
+    )
+    bhashini_max_text_chars: int = Field(
+        default=5000, alias="BHASHINI_MAX_TEXT_CHARS", ge=1, le=50000
+    )
 
     @property
     def is_production(self) -> bool:
@@ -97,6 +125,18 @@ class Settings(BaseSettings):
     def max_ocr_request_bytes(self) -> int:
         return self.max_upload_size_bytes + self.max_multipart_overhead_bytes
 
+    @property
+    def bhashini_allowed_hosts(self) -> Set[str]:
+        return {host.strip().lower() for host in self.bhashini_allowed_hosts_raw.split(",") if host.strip()}
+
+    @property
+    def effective_translation_provider(self) -> Literal["mock", "bhashini"]:
+        if self.translation_provider == "mock":
+            return "mock"
+        if self.translation_provider == "bhashini":
+            return "bhashini"
+        return "mock" if self.bhashini_mode == "mock" else "bhashini"
+
     @model_validator(mode="after")
     def _validate_production_safety(self) -> "Settings":
         """Fail fast on unsafe production settings."""
@@ -117,6 +157,20 @@ class Settings(BaseSettings):
                 raise ValueError(
                     "TRUSTED_PROXY_IPS cannot trust wildcard or universal CIDRs in production."
                 )
+
+        if self.bhashini_mode == "live":
+            from app.integrations.bhashini.security import validate_bhashini_endpoint_url
+
+            validate_bhashini_endpoint_url(
+                self.bhashini_inference_url,
+                allowed_hosts=self.bhashini_allowed_hosts,
+                label="inference",
+            )
+            validate_bhashini_endpoint_url(
+                self.bhashini_pipeline_config_url,
+                allowed_hosts=self.bhashini_allowed_hosts,
+                label="pipeline config",
+            )
         return self
 
 

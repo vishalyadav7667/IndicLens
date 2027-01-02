@@ -63,7 +63,9 @@ IndicLens/
       integrations/
         bhashini/
           client.py
+          discovery.py
           provider.py
+          security.py
       services/
         ocr_service.py
         translation_service.py
@@ -71,6 +73,7 @@ IndicLens/
       models.py
     tests/
       test_api.py
+      test_bhashini_integration.py
     .dockerignore
     .env.example
     Dockerfile
@@ -86,6 +89,7 @@ IndicLens/
       mock-translation.png
       tamil-ocr.png
     ARCHITECTURE.md
+    BHASHINI_INTEGRATION.md
     DEPLOYMENT.md
   frontend/
     src/
@@ -194,20 +198,27 @@ npm run dev
 
 ## Enabling Live BHASHINI Integration (When Approved)
 
-By default, `backend/.env.example` sets `BHASHINI_MODE=mock`. Live BHASHINI translation is pending developer access approval. Once credentials are issued from the [BHASHINI Developer Portal](https://bhashini-developer-portal.bhashini.co.in/docs/get-started):
+By default, `backend/.env.example` sets `BHASHINI_MODE=mock`, `TRANSLATION_PROVIDER=auto`, and `OCR_PROVIDER=local`. Live BHASHINI translation is pending developer access approval (support ticket `BHASHINI-TID-0967`). Once credentials are issued from the [BHASHINI Developer Portal](https://bhashini-developer-portal.bhashini.co.in/docs/get-started):
 
 1. Update `backend/.env` (never commit `.env`):
    ```env
    BHASHINI_MODE=live
+   # Option A: Static Dhruva Inference credentials
    BHASHINI_INFERENCE_API_KEY=<your-inference-api-key>
+   BHASHINI_TRANSLATION_SERVICE_ID=<your-translation-service-id>
+   # Option B: Dynamic ULCA Pipeline Discovery
    BHASHINI_USER_ID=<your-user-id>
    BHASHINI_ULCA_API_KEY=<your-ulca-api-key>
-   BHASHINI_TRANSLATION_SERVICE_ID=<your-translation-service-id>
-   # Optional if using BHASHINI OCR:
-   BHASHINI_OCR_SERVICE_ID=<your-ocr-service-id>
+   BHASHINI_PIPELINE_ID=<your-pipeline-id>
+   # Optional if switching OCR from local Tesseract to BHASHINI OCR:
+   # OCR_PROVIDER=bhashini
+   # BHASHINI_OCR_SERVICE_ID=<your-ocr-service-id>
    ```
 2. Restart the FastAPI backend.
-3. Confirm readiness via `GET /api/integrations/bhashini/status` or the status badge in the IndicLens header.
+3. Confirm readiness via `GET /api/integrations/bhashini/status` or the status badge in the IndicLens header, and follow [docs/BHASHINI_INTEGRATION.md](docs/BHASHINI_INTEGRATION.md) for the Phase 5B live verification checklist.
+
+> [!NOTE]
+> **CI & Verification Status**: Phase 4 CI (`IndicLens CI` run `53282025279`) and container smoke tests (`IndicLens Docker Smoke Test` run `53282025296`) passed on GitHub for commit `e20973e`. Phase 5A BHASHINI ULCA discovery, SSRF allowlist validation, bounded retries, and provider selection tests have been verified locally with mocked HTTP responses (`pytest`), and will run on GitHub Actions once Phase 5A is committed and pushed.
 
 ---
 

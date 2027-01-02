@@ -45,13 +45,20 @@ export interface BhashiniStatusResponse {
   inference_api_key_set: boolean;
   user_id_set: boolean;
   ulca_api_key_set: boolean;
+  pipeline_id_set?: boolean;
+  pipeline_discovery_configured?: boolean;
   ocr_service_id_set: boolean;
   translation_service_id_set: boolean;
+  ocr_provider_selected?: "local" | "bhashini";
+  translation_provider_selected?: IntegrationMode | "bhashini";
   ocr_adapter_implemented?: boolean;
+  ocr_live_configured?: boolean;
   ocr_live_operational?: boolean;
   translation_live_configured?: boolean;
   translation_live_operational?: boolean;
+  live_verified?: boolean;
   inference_url: string;
+  pipeline_config_url?: string;
   message: string;
   developer_portal_url: string;
 }

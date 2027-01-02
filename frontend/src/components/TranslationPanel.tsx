@@ -247,6 +247,13 @@ export function TranslationPanel({
           </div>
         )}
 
+        {bhashiniStatus && bhashiniStatus.live_ready && !bhashiniStatus.live_verified && (
+          <div className="flex items-start gap-2 rounded-md border border-blue-200 bg-blue-50 px-3 py-2 text-xs text-blue-900">
+            <Info className="mt-0.5 h-4 w-4 shrink-0 text-blue-700" aria-hidden="true" />
+            <span className="break-words">{bhashiniStatus.message}</span>
+          </div>
+        )}
+
         {translationError && (
           <div
             role="alert"

@@ -85,12 +85,19 @@ class BhashiniStatusResponse(BaseModel):
     inference_api_key_set: bool
     user_id_set: bool
     ulca_api_key_set: bool
+    pipeline_id_set: bool = False
+    pipeline_discovery_configured: bool = False
     ocr_service_id_set: bool
     translation_service_id_set: bool
+    ocr_provider_selected: Literal["local", "bhashini"] = "local"
+    translation_provider_selected: Literal["mock", "bhashini"] = "mock"
     ocr_adapter_implemented: bool = True
+    ocr_live_configured: bool = False
     ocr_live_operational: bool = False
     translation_live_configured: bool = False
     translation_live_operational: bool = False
+    live_verified: bool = False
     inference_url: str
+    pipeline_config_url: str = "https://meity-auth.ulcacontrib.org/ulca/apis/v0/model/getModelsPipeline"
     message: str
     developer_portal_url: str = "https://bhashini-developer-portal.bhashini.co.in/docs/get-started"

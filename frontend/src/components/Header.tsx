@@ -117,7 +117,9 @@ export function Header({
                     }`}
                   />
                   {isLiveConfigured
-                    ? "Translation: BHASHINI Configured"
+                    ? bhashiniStatus.live_verified
+                      ? "Translation: BHASHINI Live"
+                      : "BHASHINI: Configured (Unverified)"
                     : isLiveUnconfigured
                     ? "BHASHINI: Incomplete Config"
                     : "Translation: Demo / Mock Mode"}

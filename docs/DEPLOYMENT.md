@@ -94,8 +94,16 @@ docker compose down
 | `TRUST_PROXY_HEADERS` | `false` | Only enable behind trusted reverse proxy listed in `TRUSTED_PROXY_IPS` |
 | `TRUSTED_PROXY_IPS` | `""` | Comma-separated IPs or CIDRs (e.g., `127.0.0.1,172.16.0.0/12`) |
 | `BHASHINI_MODE` | `mock` | `mock` or `live` |
+| `TRANSLATION_PROVIDER` | `auto` | `auto`, `mock`, or `bhashini` |
+| `OCR_PROVIDER` | `local` | `local` (Tesseract) or `bhashini` |
+| `BHASHINI_PIPELINE_CONFIG_URL` | `https://meity-auth.ulcacontrib.org/...` | ULCA `getModelsPipeline` discovery URL |
+| `BHASHINI_PIPELINE_ID` | `""` | ULCA `pipelineId` for dynamic service discovery |
 | `BHASHINI_INFERENCE_API_KEY` | `""` | Server-only Dhruva API key |
-| `BHASHINI_TRANSLATION_SERVICE_ID` | `""` | Dhruva translation `serviceId` |
+| `BHASHINI_TRANSLATION_SERVICE_ID` | `""` | Optional static Dhruva translation `serviceId` |
+| `BHASHINI_OCR_SERVICE_ID` | `""` | Optional static Dhruva OCR `serviceId` |
+| `BHASHINI_OCR_MODALITY` | `printed` | `printed`, `scenic`, or `handwritten` |
+| `BHASHINI_ALLOWED_HOSTS` | `dhruva-api.bhashini.gov.in,...` | Strict HTTPS host allowlist preventing SSRF/key leaks |
+| `BHASHINI_MAX_TEXT_CHARS` | `5000` | Enforced live gateway character limit (`413` if exceeded) |
 
 ### Frontend (`frontend/.env.example`)
 
@@ -136,8 +144,7 @@ docker compose down
 ## 7. Dependency Audit Status
 
 - **Frontend (`npm audit` & `npm audit --omit=dev`)**: **`0` vulnerabilities** across both production and development dependencies (remediated via compatible `npm audit fix` patch updates to `minimatch`, `@isaacs/nonrecursive-glob-match`, and `brace-expansion` in `package-lock.json`).
-- **Backend (`pip check` & `pip-audit`)**: `pip check` passed with zero broken dependencies. `pip-audit` against `backend/requirements.lock` reports **1 advisory**:
-  - `CVE-2026-137940` / `GHSA-rr9w-vmjp-9cg9` (`Pillow <= 13.0.0`, moderate, CWE-190): `ImageMath` integer division/modulo overflow (`INT32_MIN / -1` or `% -1`) via crafted mode-`I` TIFF. No patched PyPI release > `13.0.0` is published yet (upstream fix committed in Pillow PR `#10641`). **Mitigation in IndicLens**: TIFF uploads are rejected (only JPG/JPEG/PNG allowed) and `ImageMath` is never called. Re-run `pip-audit` periodically and upgrade Pillow once a patched release is published on PyPI.
+- **Backend (`pip check` & `pip-audit`)**: `pip check` passed with zero broken dependencies. Updated `Pillow` to **`13.1.0`** in `backend/requirements.txt` and `backend/requirements.lock`, resolving **`CVE-2026-137940` / `GHSA-rr9w-vmjp-9cg9`** (`ImageMath` TIFF integer overflow); `pip-audit -r backend/requirements.lock` now reports **`No known vulnerabilities found`**.
 
 ---
 
